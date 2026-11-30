@@ -89,7 +89,9 @@ public class TrafficAdminController {
         String targetMode = body.get("mode") != null ? body.get("mode").toString() : null;
         Integer s1 = body.get("sem1Seconds") != null ? ((Number) body.get("sem1Seconds")).intValue() : null;
         Integer s2 = body.get("sem2Seconds") != null ? ((Number) body.get("sem2Seconds")).intValue() : null;
-        engineService.setTimings(targetMode, s1, s2);
+        Integer yellow = body.get("yellowSeconds") != null ? ((Number) body.get("yellowSeconds")).intValue() : null;
+        Integer allRed = body.get("allRedSeconds") != null ? ((Number) body.get("allRedSeconds")).intValue() : null;
+        engineService.setTimings(targetMode, s1, s2, yellow, allRed);
         return ResponseEntity.ok(engineService.getConfig());
     }
 }

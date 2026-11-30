@@ -8,6 +8,8 @@ public record TrafficControlPayload(
         int sem2Remaining,
         int sem1GreenAllocated,
         int sem2GreenAllocated,
+        Integer yellowSeconds,
+        Integer allRedSeconds,
         String mode,
         boolean emergencyActive,
         String emergencyCamId

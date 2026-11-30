@@ -68,10 +68,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ sem1State, sem2State }),
     }),
-  setTrafficTimings: (mode, sem1Seconds, sem2Seconds) =>
+  setTrafficTimings: (mode, sem1Seconds, sem2Seconds, yellowSeconds, allRedSeconds) =>
     request('/traffic/timings', {
       method: 'POST',
-      body: JSON.stringify({ mode, sem1Seconds, sem2Seconds }),
+      body: JSON.stringify({ mode, sem1Seconds, sem2Seconds, yellowSeconds, allRedSeconds }),
     }),
 
   getIntersections: () => request('/intersections'),

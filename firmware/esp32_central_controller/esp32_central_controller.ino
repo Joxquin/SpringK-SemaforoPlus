@@ -87,6 +87,8 @@ LightColor sem2Color = COLOR_RED;
 int currentRemainingSec = 35;
 int sem1GreenSecAllocated = 35;
 int sem2GreenSecAllocated = 25;
+int activeYellowSec = YELLOW_SEC;
+int activeAllRedSec = ALL_RED_SEC;
 
 String controlMode = "ADAPTATIVO";
 bool emergencyActive = false;
@@ -327,12 +329,12 @@ void tickTrafficCycle() {
     // Transición de fases
     if (sem1Color == COLOR_GREEN) {
       setLightState(1, COLOR_YELLOW);
-      currentRemainingSec = YELLOW_SEC;
+      currentRemainingSec = activeYellowSec;
       Serial.println("[ESP32] SEM-01 Amarillo.");
     } else if (sem1Color == COLOR_YELLOW) {
       setLightState(1, COLOR_RED);
       setLightState(2, COLOR_RED);
-      currentRemainingSec = ALL_RED_SEC;
+      currentRemainingSec = activeAllRedSec;
       Serial.println("[ESP32] Todo Rojo de Seguridad.");
     } else if (sem1Color == COLOR_RED && sem2Color == COLOR_RED) {
       setLightState(2, COLOR_GREEN);
@@ -342,12 +344,12 @@ void tickTrafficCycle() {
       Serial.println("s)");
     } else if (sem2Color == COLOR_GREEN) {
       setLightState(2, COLOR_YELLOW);
-      currentRemainingSec = YELLOW_SEC;
+      currentRemainingSec = activeYellowSec;
       Serial.println("[ESP32] SEM-02 Amarillo.");
     } else if (sem2Color == COLOR_YELLOW) {
       setLightState(2, COLOR_RED);
       setLightState(1, COLOR_RED);
-      currentRemainingSec = ALL_RED_SEC;
+      currentRemainingSec = activeAllRedSec;
       Serial.println("[ESP32] Todo Rojo de Seguridad.");
     } else {
       setLightState(1, COLOR_GREEN);
@@ -436,6 +438,20 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     sem2GreenSecAllocated = s2Alloc;
   }
 
+  if (controlMode == "ADAPTATIVO") {
+    activeYellowSec = YELLOW_SEC;
+    activeAllRedSec = ALL_RED_SEC;
+  } else {
+    int ySec = extractJsonInt(msg, "yellowSeconds");
+    if (ySec >= 1 && ySec <= 30) {
+      activeYellowSec = ySec;
+    }
+    int rSec = extractJsonInt(msg, "allRedSeconds");
+    if (rSec >= 1 && rSec <= 30) {
+      activeAllRedSec = rSec;
+    }
+  }
+
   if (msg.indexOf("\"emergencyActive\":true") >= 0) {
     emergencyActive = true;
     int pLane = extractJsonInt(msg, "priorityLane");
@@ -495,14 +511,17 @@ void sendTelemetryToServer() {
 
   int sem1Rem = currentRemainingSec;
   int sem2Rem = currentRemainingSec;
-  if (sem1Color == COLOR_GREEN) {
-    sem2Rem = currentRemainingSec + YELLOW_SEC + ALL_RED_SEC;
+  if (controlMode == "MANUAL" && !emergencyActive) {
+    sem1Rem = (sem1Color == COLOR_YELLOW) ? activeYellowSec : (sem1Color == COLOR_RED ? activeAllRedSec : sem1GreenSecAllocated);
+    sem2Rem = (sem2Color == COLOR_YELLOW) ? activeYellowSec : (sem2Color == COLOR_RED ? activeAllRedSec : sem2GreenSecAllocated);
+  } else if (sem1Color == COLOR_GREEN) {
+    sem2Rem = currentRemainingSec + activeYellowSec + activeAllRedSec;
   } else if (sem1Color == COLOR_YELLOW) {
-    sem2Rem = currentRemainingSec + ALL_RED_SEC;
+    sem2Rem = currentRemainingSec + activeAllRedSec;
   } else if (sem2Color == COLOR_GREEN) {
-    sem1Rem = currentRemainingSec + YELLOW_SEC + ALL_RED_SEC;
+    sem1Rem = currentRemainingSec + activeYellowSec + activeAllRedSec;
   } else if (sem2Color == COLOR_YELLOW) {
-    sem1Rem = currentRemainingSec + ALL_RED_SEC;
+    sem1Rem = currentRemainingSec + activeAllRedSec;
   }
 
   String payload = "{";

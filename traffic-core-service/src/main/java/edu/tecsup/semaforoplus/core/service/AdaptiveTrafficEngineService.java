@@ -38,6 +38,8 @@ public class AdaptiveTrafficEngineService {
     private volatile int fixedSem2Green = 25;
     private volatile int manualSem1Seconds = 25;
     private volatile int manualSem2Seconds = 25;
+    private volatile int customYellowSeconds = YELLOW_SECONDS;
+    private volatile int customAllRedSeconds = ALL_RED_SECONDS;
     private volatile String manualSem1State = "GREEN";
     private volatile String manualSem2State = "RED";
 
@@ -135,10 +137,16 @@ public class AdaptiveTrafficEngineService {
         pushControlToGateway(buildControlPayload());
     }
 
-    public synchronized void setTimings(String targetMode, Integer sem1Sec, Integer sem2Sec) {
+    public synchronized void setTimings(String targetMode, Integer sem1Sec, Integer sem2Sec, Integer yellowSec, Integer allRedSec) {
         String target = targetMode != null ? targetMode.trim().toUpperCase() : this.mode;
         int s1 = sem1Sec != null ? Math.max(5, Math.min(120, sem1Sec)) : ("MANUAL".equals(target) ? manualSem1Seconds : fixedSem1Green);
         int s2 = sem2Sec != null ? Math.max(5, Math.min(120, sem2Sec)) : ("MANUAL".equals(target) ? manualSem2Seconds : fixedSem2Green);
+        if (yellowSec != null) {
+            this.customYellowSeconds = Math.max(1, Math.min(30, yellowSec));
+        }
+        if (allRedSec != null) {
+            this.customAllRedSeconds = Math.max(1, Math.min(30, allRedSec));
+        }
 
         if ("MANUAL".equals(target)) {
             this.manualSem1Seconds = s1;
@@ -170,6 +178,8 @@ public class AdaptiveTrafficEngineService {
         map.put("fixedSem2Green", fixedSem2Green);
         map.put("manualSem1Seconds", manualSem1Seconds);
         map.put("manualSem2Seconds", manualSem2Seconds);
+        map.put("yellowSeconds", customYellowSeconds);
+        map.put("allRedSeconds", customAllRedSeconds);
         map.put("manualSem1State", manualSem1State);
         map.put("manualSem2State", manualSem2State);
         return map;
@@ -200,15 +210,25 @@ public class AdaptiveTrafficEngineService {
         pushControlToGateway(control);
     }
 
+    private int activeYellowSeconds() {
+        return "ADAPTATIVO".equals(mode) ? YELLOW_SECONDS : customYellowSeconds;
+    }
+
+    private int activeAllRedSeconds() {
+        return "ADAPTATIVO".equals(mode) ? ALL_RED_SECONDS : customAllRedSeconds;
+    }
+
     private void advancePhase() {
+        int ySec = activeYellowSeconds();
+        int rSec = activeAllRedSeconds();
         switch (currentPhase) {
             case "FASE_1_VERDE" -> {
                 currentPhase = "FASE_1_AMBAR";
-                phaseRemaining = YELLOW_SECONDS;
+                phaseRemaining = ySec;
             }
             case "FASE_1_AMBAR" -> {
                 currentPhase = "SEGURIDAD_TODO_ROJO_1";
-                phaseRemaining = ALL_RED_SECONDS;
+                phaseRemaining = rSec;
             }
             case "SEGURIDAD_TODO_ROJO_1" -> {
                 sem2GreenAllocated = "FIJO".equals(mode) ? fixedSem2Green : calculateGreenTime(cam2Load);
@@ -220,11 +240,11 @@ public class AdaptiveTrafficEngineService {
             }
             case "FASE_2_VERDE" -> {
                 currentPhase = "FASE_2_AMBAR";
-                phaseRemaining = YELLOW_SECONDS;
+                phaseRemaining = ySec;
             }
             case "FASE_2_AMBAR" -> {
                 currentPhase = "SEGURIDAD_TODO_ROJO_2";
-                phaseRemaining = ALL_RED_SECONDS;
+                phaseRemaining = rSec;
             }
             default -> {
                 sem1GreenAllocated = "FIJO".equals(mode) ? fixedSem1Green : calculateGreenTime(cam1Load);
@@ -246,15 +266,22 @@ public class AdaptiveTrafficEngineService {
     }
 
     private TrafficControlDto buildControlPayload() {
+        int ySec = activeYellowSeconds();
+        int rSec = activeAllRedSeconds();
+
         if ("MANUAL".equals(mode) && !emergencyActive) {
+            int mRem1 = "YELLOW".equals(manualSem1State) ? ySec : ("RED".equals(manualSem1State) ? rSec : manualSem1Seconds);
+            int mRem2 = "YELLOW".equals(manualSem2State) ? ySec : ("RED".equals(manualSem2State) ? rSec : manualSem2Seconds);
             return new TrafficControlDto(
                     "MANUAL",
                     manualSem1State,
                     manualSem2State,
+                    mRem1,
+                    mRem2,
                     manualSem1Seconds,
                     manualSem2Seconds,
-                    manualSem1Seconds,
-                    manualSem2Seconds,
+                    ySec,
+                    rSec,
                     "MANUAL",
                     false,
                     null
@@ -263,45 +290,45 @@ public class AdaptiveTrafficEngineService {
 
         String s1 = "RED";
         String s2 = "RED";
-        int r1 = phaseRemaining + YELLOW_SECONDS + ALL_RED_SECONDS;
-        int r2 = phaseRemaining + YELLOW_SECONDS + ALL_RED_SECONDS;
+        int r1 = phaseRemaining + ySec + rSec;
+        int r2 = phaseRemaining + ySec + rSec;
 
         switch (currentPhase) {
             case "FASE_1_VERDE" -> {
                 s1 = "GREEN";
                 s2 = "RED";
                 r1 = phaseRemaining;
-                r2 = phaseRemaining + YELLOW_SECONDS + ALL_RED_SECONDS;
+                r2 = phaseRemaining + ySec + rSec;
             }
             case "FASE_1_AMBAR" -> {
                 s1 = "YELLOW";
                 s2 = "RED";
                 r1 = phaseRemaining;
-                r2 = phaseRemaining + ALL_RED_SECONDS;
+                r2 = phaseRemaining + rSec;
             }
             case "SEGURIDAD_TODO_ROJO_1" -> {
                 s1 = "RED";
                 s2 = "RED";
-                r1 = phaseRemaining + sem2GreenAllocated + YELLOW_SECONDS + ALL_RED_SECONDS;
+                r1 = phaseRemaining + sem2GreenAllocated + ySec + rSec;
                 r2 = phaseRemaining;
             }
             case "FASE_2_VERDE" -> {
                 s1 = "RED";
                 s2 = "GREEN";
-                r1 = phaseRemaining + YELLOW_SECONDS + ALL_RED_SECONDS;
+                r1 = phaseRemaining + ySec + rSec;
                 r2 = phaseRemaining;
             }
             case "FASE_2_AMBAR" -> {
                 s1 = "RED";
                 s2 = "YELLOW";
-                r1 = phaseRemaining + ALL_RED_SECONDS;
+                r1 = phaseRemaining + rSec;
                 r2 = phaseRemaining;
             }
             case "SEGURIDAD_TODO_ROJO_2" -> {
                 s1 = "RED";
                 s2 = "RED";
                 r1 = phaseRemaining;
-                r2 = phaseRemaining + sem1GreenAllocated + YELLOW_SECONDS + ALL_RED_SECONDS;
+                r2 = phaseRemaining + sem1GreenAllocated + ySec + rSec;
             }
         }
 
@@ -313,6 +340,8 @@ public class AdaptiveTrafficEngineService {
                 r2,
                 sem1GreenAllocated,
                 sem2GreenAllocated,
+                ySec,
+                rSec,
                 emergencyActive ? "EMERGENCIA" : mode,
                 emergencyActive,
                 emergencyCamId

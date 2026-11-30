@@ -130,6 +130,8 @@ public class MqttService {
                         "sem2State", payload.sem2State(),
                         "sem1AllocatedSeconds", payload.sem1GreenAllocated(),
                         "sem2AllocatedSeconds", payload.sem2GreenAllocated(),
+                        "yellowSeconds", payload.yellowSeconds() != null ? payload.yellowSeconds() : 3,
+                        "allRedSeconds", payload.allRedSeconds() != null ? payload.allRedSeconds() : 2,
                         "emergencyActive", payload.emergencyActive(),
                         "priorityLane", priorityLane
                 );

@@ -21,6 +21,8 @@ export function TrafficControlPanel({ mode, onModeChange, onUpdated }) {
   const [config, setConfig] = useState(null)
   const [sem1Sec, setSem1Sec] = useState(25)
   const [sem2Sec, setSem2Sec] = useState(25)
+  const [yellowSec, setYellowSec] = useState(3)
+  const [allRedSec, setAllRedSec] = useState(2)
   const [saving, setSaving] = useState(false)
   const [feedback, setFeedback] = useState('')
 
@@ -28,6 +30,8 @@ export function TrafficControlPanel({ mode, onModeChange, onUpdated }) {
     try {
       const cfg = await api.getTrafficConfig()
       setConfig(cfg)
+      setYellowSec(cfg.yellowSeconds ?? 3)
+      setAllRedSec(cfg.allRedSeconds ?? 2)
       if (cfg?.mode === 'MANUAL') {
         setSem1Sec(cfg.manualSem1Seconds ?? 25)
         setSem2Sec(cfg.manualSem2Seconds ?? 25)
@@ -77,11 +81,15 @@ export function TrafficControlPanel({ mode, onModeChange, onUpdated }) {
       const targetMode = mode === 'MANUAL' ? 'MANUAL' : 'FIJO'
       const s1 = Math.max(5, Math.min(120, Number(sem1Sec) || 25))
       const s2 = Math.max(5, Math.min(120, Number(sem2Sec) || 25))
-      const res = await api.setTrafficTimings(targetMode, s1, s2)
+      const y = Math.max(1, Math.min(30, Number(yellowSec) || 3))
+      const r = Math.max(1, Math.min(30, Number(allRedSec) || 2))
+      const res = await api.setTrafficTimings(targetMode, s1, s2, y, r)
       setConfig(res)
       setSem1Sec(s1)
       setSem2Sec(s2)
-      setFeedback(`Tiempos guardados para modo ${targetMode}: ${s1}s / ${s2}s`)
+      setYellowSec(y)
+      setAllRedSec(r)
+      setFeedback(`Tiempos guardados (${targetMode}): Verde ${s1}s/${s2}s · Ámbar ${y}s · Rojo ${r}s`)
       onUpdated?.()
     } finally {
       setSaving(false)
@@ -174,13 +182,13 @@ export function TrafficControlPanel({ mode, onModeChange, onUpdated }) {
       {(mode === 'FIJO' || mode === 'MANUAL') && (
         <form
           onSubmit={handleSaveTimings}
-          className="rounded-2xl bg-[var(--surface-container-low)] p-4 flex flex-col sm:flex-row sm:items-end justify-between gap-4"
+          className="rounded-2xl bg-[var(--surface-container-low)] p-4 flex flex-col lg:flex-row lg:items-end justify-between gap-4"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 flex-1">
             <label className="space-y-1.5">
               <span className="text-xs font-semibold text-[var(--on-surface-variant)] flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5" />
-                Tiempo SEM-01 (seg · 5–120s)
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                Verde SEM-01 (s)
               </span>
               <input
                 type="number"
@@ -194,8 +202,8 @@ export function TrafficControlPanel({ mode, onModeChange, onUpdated }) {
 
             <label className="space-y-1.5">
               <span className="text-xs font-semibold text-[var(--on-surface-variant)] flex items-center gap-1.5">
-                <Clock className="w-3.5 h-3.5" />
-                Tiempo SEM-02 (seg · 5–120s)
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                Verde SEM-02 (s)
               </span>
               <input
                 type="number"
@@ -206,9 +214,39 @@ export function TrafficControlPanel({ mode, onModeChange, onUpdated }) {
                 className="w-full rounded-xl border border-[var(--outline-variant)] bg-[var(--surface)] px-3 py-2 text-sm font-bold"
               />
             </label>
+
+            <label className="space-y-1.5">
+              <span className="text-xs font-semibold text-[var(--on-surface-variant)] flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-amber-400" />
+                Ámbar / Amar. (s)
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={yellowSec}
+                onChange={(e) => setYellowSec(e.target.value)}
+                className="w-full rounded-xl border border-[var(--outline-variant)] bg-[var(--surface)] px-3 py-2 text-sm font-bold"
+              />
+            </label>
+
+            <label className="space-y-1.5">
+              <span className="text-xs font-semibold text-[var(--on-surface-variant)] flex items-center gap-1.5">
+                <span className="w-2 h-2 rounded-full bg-red-500" />
+                Rojo / Despeje (s)
+              </span>
+              <input
+                type="number"
+                min={1}
+                max={30}
+                value={allRedSec}
+                onChange={(e) => setAllRedSec(e.target.value)}
+                className="w-full rounded-xl border border-[var(--outline-variant)] bg-[var(--surface)] px-3 py-2 text-sm font-bold"
+              />
+            </label>
           </div>
 
-          <Button type="submit" size="sm" disabled={saving}>
+          <Button type="submit" size="sm" disabled={saving} className="shrink-0">
             <Check className="w-4 h-4" />
             Aplicar Tiempos ({mode})
           </Button>

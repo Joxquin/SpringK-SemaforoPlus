@@ -245,24 +245,49 @@ void setup() {
   setupLedFlash();
 #endif
 
-  // Inicialización de I2C/LCD (SDA=14, SCL=15) a 100kHz estable
-  Wire.begin(LCD_I2C_SDA, LCD_I2C_SCL, 100000);
-  delay(100); // Esperar que el controlador HD44780 se estabilice
+  // ---------- INICIALIZACIÓN ROBUSTA DE I2C/LCD (SDA=14, SCL=15) ----------
+  // Paso 1: Rutina de desbloqueo de bus I2C (I2C Bus Clear)
+  // Durante el arranque, GPIO 15 genera pulsos que pueden dejar colgado al PCF8574
+  pinMode(LCD_I2C_SDA, INPUT_PULLUP);
+  pinMode(LCD_I2C_SCL, OUTPUT);
+  for (int i = 0; i < 16; i++) {
+    digitalWrite(LCD_I2C_SCL, LOW);
+    delayMicroseconds(10);
+    digitalWrite(LCD_I2C_SCL, HIGH);
+    delayMicroseconds(10);
+  }
 
-  Wire.beginTransmission(LCD_I2C_ADDR);
-  if (Wire.endTransmission() == 0) {
-    lcdAvailable = true;
-    lcd.init();
-    delay(50);
-    lcd.backlight();
-    lcd.clear();
-    lcd.setCursor(0, 0);
-    lcd.print("Semaforo+ NORTE ");
-    lcd.setCursor(0, 1);
-    lcd.print("Conectando WiFi ");
-    Serial.printf("[CAM-01] LCD detectado e inicializado en 0x%02X.\n", LCD_I2C_ADDR);
-  } else {
-    Serial.printf("[CAM-01] LCD no detectado en 0x%02X (modo sin LCD). Verifica conexiones SDA=14, SCL=15.\n", LCD_I2C_ADDR);
+  // Paso 2: Iniciar Wire a 50kHz (ultra-tolerante a cables de protoboard)
+  Wire.begin(LCD_I2C_SDA, LCD_I2C_SCL, 50000);
+  delay(100);
+
+  // Paso 3: Reintentos con detección de dirección (0x27 o 0x3F)
+  uint8_t addrs[] = {LCD_I2C_ADDR, 0x3F};
+  for (int attempt = 1; attempt <= 6 && !lcdAvailable; attempt++) {
+    for (uint8_t a = 0; a < 2; a++) {
+      Wire.beginTransmission(addrs[a]);
+      if (Wire.endTransmission() == 0) {
+        lcdAvailable = true;
+        lcd = LiquidCrystal_I2C(addrs[a], 16, 2);
+        lcd.init();
+        delay(50);
+        lcd.backlight();
+        lcd.clear();
+        lcd.setCursor(0, 0);
+        lcd.print("Semaforo+ NORTE ");
+        lcd.setCursor(0, 1);
+        lcd.print("Conectando WiFi ");
+        Serial.printf("[CAM-01] LCD detectado e inicializado en 0x%02X (intento %d).\n", addrs[a], attempt);
+        break;
+      }
+    }
+    if (!lcdAvailable) {
+      delay(50);
+    }
+  }
+
+  if (!lcdAvailable) {
+    Serial.println("[CAM-01] LCD no detectado tras 6 intentos (modo sin LCD). Verifica conexiones SDA=14, SCL=15.");
   }
 
   // Conexión WiFi

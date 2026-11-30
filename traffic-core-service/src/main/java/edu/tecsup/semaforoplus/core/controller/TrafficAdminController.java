@@ -72,4 +72,24 @@ public class TrafficAdminController {
         engineService.setMode(body.getOrDefault("mode", "ADAPTATIVO"));
         return ResponseEntity.ok(Map.of("mode", engineService.getMode()));
     }
+
+    @GetMapping("/traffic/config")
+    public ResponseEntity<Map<String, Object>> getTrafficConfig() {
+        return ResponseEntity.ok(engineService.getConfig());
+    }
+
+    @PostMapping("/traffic/manual")
+    public ResponseEntity<Map<String, Object>> setManualColors(@RequestBody Map<String, String> body) {
+        engineService.setManualColors(body.get("sem1State"), body.get("sem2State"));
+        return ResponseEntity.ok(engineService.getConfig());
+    }
+
+    @PostMapping("/traffic/timings")
+    public ResponseEntity<Map<String, Object>> setTrafficTimings(@RequestBody Map<String, Object> body) {
+        String targetMode = body.get("mode") != null ? body.get("mode").toString() : null;
+        Integer s1 = body.get("sem1Seconds") != null ? ((Number) body.get("sem1Seconds")).intValue() : null;
+        Integer s2 = body.get("sem2Seconds") != null ? ((Number) body.get("sem2Seconds")).intValue() : null;
+        engineService.setTimings(targetMode, s1, s2);
+        return ResponseEntity.ok(engineService.getConfig());
+    }
 }

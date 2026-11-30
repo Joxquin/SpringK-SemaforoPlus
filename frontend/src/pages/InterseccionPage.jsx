@@ -74,7 +74,8 @@ export function InterseccionPage() {
   }, [])
 
   const handleToggleMode = async () => {
-    const next = mode === 'ADAPTATIVO' ? 'FIJO' : 'ADAPTATIVO'
+    const order = ['ADAPTATIVO', 'FIJO', 'MANUAL']
+    const next = order[(order.indexOf(mode) + 1) % order.length]
     try {
       const res = await api.setMode(next)
       setMode(res.mode)
@@ -195,6 +196,7 @@ export function InterseccionPage() {
             { id: 'ALL', label: 'Todas' },
             { id: 'ADAPTATIVO', label: 'Adaptativo' },
             { id: 'FIJO', label: 'Fijo' },
+            { id: 'MANUAL', label: 'Manual' },
           ].map((chip) => (
             <button
               key={chip.id}

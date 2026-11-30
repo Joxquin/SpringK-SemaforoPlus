@@ -16,6 +16,7 @@ import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { TrafficLightCard } from '@/components/dashboard/TrafficLightCard'
+import { TrafficControlPanel } from '@/components/dashboard/TrafficControlPanel'
 import { CameraCard } from '@/components/dashboard/CameraCard'
 import { SolarPanelCard } from '@/components/dashboard/SolarPanelCard'
 import { IncidentFeedCard } from '@/components/dashboard/IncidentFeedCard'
@@ -67,7 +68,8 @@ export function DashboardPage() {
   }, [])
 
   const handleToggleMode = async () => {
-    const next = mode === 'ADAPTATIVO' ? 'FIJO' : 'ADAPTATIVO'
+    const order = ['ADAPTATIVO', 'FIJO', 'MANUAL']
+    const next = order[(order.indexOf(mode) + 1) % order.length]
     try {
       const res = await api.setMode(next)
       setMode(res.mode)
@@ -133,7 +135,7 @@ export function DashboardPage() {
           <div className="flex flex-wrap items-center gap-2.5">
             <Button variant="tonal" size="sm" onClick={handleToggleMode}>
               <Zap className="w-4 h-4" />
-              Cambiar a {mode === 'ADAPTATIVO' ? 'Fijo' : 'Adaptativo'}
+              Modo: {mode}
             </Button>
             <Button
               variant={node?.activeEmergencyPriority ? 'outlined' : 'danger'}
@@ -235,6 +237,7 @@ export function DashboardPage() {
             <TrafficLightCard key={light.id} light={light} />
           ))}
         </div>
+        <TrafficControlPanel mode={mode} onModeChange={setMode} onUpdated={fetchData} />
       </section>
 
       <section className="space-y-4">

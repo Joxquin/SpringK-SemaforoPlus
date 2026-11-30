@@ -34,6 +34,13 @@ public class AdaptiveTrafficEngineService {
     private volatile int sem1GreenAllocated = 25;
     private volatile int sem2GreenAllocated = 20;
 
+    private volatile int fixedSem1Green = 25;
+    private volatile int fixedSem2Green = 25;
+    private volatile int manualSem1Seconds = 25;
+    private volatile int manualSem2Seconds = 25;
+    private volatile String manualSem1State = "GREEN";
+    private volatile String manualSem2State = "RED";
+
     private volatile int cam1Vehicles = 0;
     private volatile int cam2Vehicles = 0;
     private volatile double cam1Load = 0.0;
@@ -87,10 +94,91 @@ public class AdaptiveTrafficEngineService {
         emergencyCamId = null;
     }
 
-    public void setMode(String newMode) {
-        if ("ADAPTATIVO".equalsIgnoreCase(newMode) || "FIJO".equalsIgnoreCase(newMode)) {
-            this.mode = newMode.toUpperCase();
+    public synchronized void setMode(String newMode) {
+        if (newMode == null) return;
+        String upper = newMode.trim().toUpperCase();
+        if (!"ADAPTATIVO".equals(upper) && !"FIJO".equals(upper) && !"MANUAL".equals(upper)) {
+            return;
         }
+        String prev = this.mode;
+        this.mode = upper;
+        if ("MANUAL".equals(upper)) {
+            this.currentPhase = "MANUAL";
+            this.sem1GreenAllocated = manualSem1Seconds;
+            this.sem2GreenAllocated = manualSem2Seconds;
+        } else {
+            if ("FIJO".equals(upper)) {
+                this.sem1GreenAllocated = fixedSem1Green;
+                this.sem2GreenAllocated = fixedSem2Green;
+            }
+            if ("MANUAL".equals(prev)) {
+                this.currentPhase = "FASE_1_VERDE";
+                this.phaseRemaining = this.sem1GreenAllocated;
+            }
+        }
+        pushControlToGateway(buildControlPayload());
+    }
+
+    public synchronized void setManualColors(String sem1, String sem2) {
+        this.mode = "MANUAL";
+        this.currentPhase = "MANUAL";
+        this.emergencyActive = false;
+        this.emergencyCamId = null;
+        if (isValidColor(sem1)) {
+            this.manualSem1State = sem1.trim().toUpperCase();
+        }
+        if (isValidColor(sem2)) {
+            this.manualSem2State = sem2.trim().toUpperCase();
+        }
+        this.sem1GreenAllocated = manualSem1Seconds;
+        this.sem2GreenAllocated = manualSem2Seconds;
+        pushControlToGateway(buildControlPayload());
+    }
+
+    public synchronized void setTimings(String targetMode, Integer sem1Sec, Integer sem2Sec) {
+        String target = targetMode != null ? targetMode.trim().toUpperCase() : this.mode;
+        int s1 = sem1Sec != null ? Math.max(5, Math.min(120, sem1Sec)) : ("MANUAL".equals(target) ? manualSem1Seconds : fixedSem1Green);
+        int s2 = sem2Sec != null ? Math.max(5, Math.min(120, sem2Sec)) : ("MANUAL".equals(target) ? manualSem2Seconds : fixedSem2Green);
+
+        if ("MANUAL".equals(target)) {
+            this.manualSem1Seconds = s1;
+            this.manualSem2Seconds = s2;
+            if ("MANUAL".equals(this.mode)) {
+                this.sem1GreenAllocated = s1;
+                this.sem2GreenAllocated = s2;
+            }
+        } else {
+            this.fixedSem1Green = s1;
+            this.fixedSem2Green = s2;
+            if ("FIJO".equals(this.mode)) {
+                this.sem1GreenAllocated = s1;
+                this.sem2GreenAllocated = s2;
+                if ("FASE_1_VERDE".equals(this.currentPhase)) {
+                    this.phaseRemaining = Math.min(this.phaseRemaining, s1);
+                } else if ("FASE_2_VERDE".equals(this.currentPhase)) {
+                    this.phaseRemaining = Math.min(this.phaseRemaining, s2);
+                }
+            }
+        }
+        pushControlToGateway(buildControlPayload());
+    }
+
+    public java.util.Map<String, Object> getConfig() {
+        java.util.Map<String, Object> map = new java.util.LinkedHashMap<>();
+        map.put("mode", mode);
+        map.put("fixedSem1Green", fixedSem1Green);
+        map.put("fixedSem2Green", fixedSem2Green);
+        map.put("manualSem1Seconds", manualSem1Seconds);
+        map.put("manualSem2Seconds", manualSem2Seconds);
+        map.put("manualSem1State", manualSem1State);
+        map.put("manualSem2State", manualSem2State);
+        return map;
+    }
+
+    private boolean isValidColor(String color) {
+        if (color == null) return false;
+        String c = color.trim().toUpperCase();
+        return "GREEN".equals(c) || "YELLOW".equals(c) || "RED".equals(c);
     }
 
     public String getMode() {
@@ -99,11 +187,13 @@ public class AdaptiveTrafficEngineService {
 
     @Scheduled(fixedRate = 1000)
     public synchronized void tick() {
-        if (phaseRemaining > 0) {
-            phaseRemaining--;
-        }
-        if (phaseRemaining <= 0) {
-            advancePhase();
+        if (!"MANUAL".equals(mode) || emergencyActive) {
+            if (phaseRemaining > 0) {
+                phaseRemaining--;
+            }
+            if (phaseRemaining <= 0) {
+                advancePhase();
+            }
         }
 
         TrafficControlDto control = buildControlPayload();
@@ -121,7 +211,7 @@ public class AdaptiveTrafficEngineService {
                 phaseRemaining = ALL_RED_SECONDS;
             }
             case "SEGURIDAD_TODO_ROJO_1" -> {
-                sem2GreenAllocated = calculateGreenTime(cam2Load);
+                sem2GreenAllocated = "FIJO".equals(mode) ? fixedSem2Green : calculateGreenTime(cam2Load);
                 currentPhase = "FASE_2_VERDE";
                 phaseRemaining = sem2GreenAllocated;
                 emergencyActive = false;
@@ -137,7 +227,7 @@ public class AdaptiveTrafficEngineService {
                 phaseRemaining = ALL_RED_SECONDS;
             }
             default -> {
-                sem1GreenAllocated = calculateGreenTime(cam1Load);
+                sem1GreenAllocated = "FIJO".equals(mode) ? fixedSem1Green : calculateGreenTime(cam1Load);
                 currentPhase = "FASE_1_VERDE";
                 phaseRemaining = sem1GreenAllocated;
                 emergencyActive = false;
@@ -149,13 +239,28 @@ public class AdaptiveTrafficEngineService {
 
     private int calculateGreenTime(double weightedLoad) {
         if ("FIJO".equals(mode)) {
-            return 25;
+            return fixedSem1Green;
         }
         int computed = (int) Math.round(MIN_GREEN + weightedLoad * 2.5);
         return Math.max(MIN_GREEN, Math.min(MAX_GREEN, computed));
     }
 
     private TrafficControlDto buildControlPayload() {
+        if ("MANUAL".equals(mode) && !emergencyActive) {
+            return new TrafficControlDto(
+                    "MANUAL",
+                    manualSem1State,
+                    manualSem2State,
+                    manualSem1Seconds,
+                    manualSem2Seconds,
+                    manualSem1Seconds,
+                    manualSem2Seconds,
+                    "MANUAL",
+                    false,
+                    null
+            );
+        }
+
         String s1 = "RED";
         String s2 = "RED";
         int r1 = phaseRemaining + YELLOW_SECONDS + ALL_RED_SECONDS;

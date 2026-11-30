@@ -88,6 +88,7 @@ int currentRemainingSec = 35;
 int sem1GreenSecAllocated = 35;
 int sem2GreenSecAllocated = 25;
 
+String controlMode = "ADAPTATIVO";
 bool emergencyActive = false;
 unsigned long lastCycleTick = 0;
 unsigned long lastTelemetrySent = 0;
@@ -317,6 +318,9 @@ void setLightState(int semNum, LightColor color) {
 
 // Máquina de estados del ciclo semafórico adaptativo
 void tickTrafficCycle() {
+  if (controlMode == "MANUAL" && !emergencyActive) {
+    return;
+  }
   currentRemainingSec--;
 
   if (currentRemainingSec <= 0) {
@@ -384,6 +388,23 @@ int extractJsonInt(const String& json, const String& key) {
   return json.substring(start, end).toInt();
 }
 
+String extractJsonString(const String& json, const String& key) {
+  String pattern = "\"" + key + "\":\"";
+  int start = json.indexOf(pattern);
+  if (start < 0) return "";
+  start += pattern.length();
+  int end = json.indexOf("\"", start);
+  if (end < 0) return "";
+  return json.substring(start, end);
+}
+
+LightColor parseColor(const String& s, LightColor fallback) {
+  if (s == "GREEN") return COLOR_GREEN;
+  if (s == "YELLOW") return COLOR_YELLOW;
+  if (s == "RED") return COLOR_RED;
+  return fallback;
+}
+
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String msg;
   msg.reserve(length);
@@ -397,12 +418,21 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     return;
   }
 
+  String newMode = extractJsonString(msg, "mode");
+  String prevMode = controlMode;
+  if (newMode == "MANUAL" || newMode == "FIJO" || newMode == "ADAPTATIVO") {
+    controlMode = newMode;
+  }
+
+  int minAllowed = (controlMode == "ADAPTATIVO") ? MIN_GREEN_SEC : 5;
+  int maxAllowed = (controlMode == "ADAPTATIVO") ? MAX_GREEN_SEC : 120;
+
   int s1Alloc = extractJsonInt(msg, "sem1AllocatedSeconds");
-  if (s1Alloc >= MIN_GREEN_SEC && s1Alloc <= MAX_GREEN_SEC) {
+  if (s1Alloc >= minAllowed && s1Alloc <= maxAllowed) {
     sem1GreenSecAllocated = s1Alloc;
   }
   int s2Alloc = extractJsonInt(msg, "sem2AllocatedSeconds");
-  if (s2Alloc >= MIN_GREEN_SEC && s2Alloc <= MAX_GREEN_SEC) {
+  if (s2Alloc >= minAllowed && s2Alloc <= maxAllowed) {
     sem2GreenSecAllocated = s2Alloc;
   }
 
@@ -418,9 +448,28 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     }
     currentRemainingSec = 45;
     Serial.println("[MQTT] Prioridad de emergencia ACTIVADA.");
-  } else if (msg.indexOf("\"emergencyActive\":false") >= 0 && emergencyActive) {
-    emergencyActive = false;
-    Serial.println("[MQTT] Prioridad de emergencia desactivada.");
+  } else {
+    if (msg.indexOf("\"emergencyActive\":false") >= 0 && emergencyActive) {
+      emergencyActive = false;
+      Serial.println("[MQTT] Prioridad de emergencia desactivada.");
+    }
+
+    if (controlMode == "MANUAL") {
+      String s1Str = extractJsonString(msg, "sem1State");
+      String s2Str = extractJsonString(msg, "sem2State");
+      setLightState(1, parseColor(s1Str, sem1Color));
+      setLightState(2, parseColor(s2Str, sem2Color));
+      currentRemainingSec = sem1GreenSecAllocated;
+      updateDisplays();
+      sendTelemetryToServer();
+    } else if (prevMode == "MANUAL") {
+      // Al salir de modo manual, reiniciar ciclo seguro en SEM-01 Verde / SEM-02 Rojo
+      setLightState(1, COLOR_GREEN);
+      setLightState(2, COLOR_RED);
+      currentRemainingSec = sem1GreenSecAllocated;
+      updateDisplays();
+      sendTelemetryToServer();
+    }
   }
 }
 

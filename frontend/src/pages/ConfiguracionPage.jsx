@@ -16,6 +16,7 @@ import { Card } from '@/components/ui/Card'
 import { Badge } from '@/components/ui/Badge'
 import { Button } from '@/components/ui/Button'
 import { ThemeToggle } from '@/components/ui/ThemeToggle'
+import { TrafficControlPanel } from '@/components/dashboard/TrafficControlPanel'
 
 export function ConfiguracionPage() {
   const [node, setNode] = useState(null)
@@ -160,8 +161,8 @@ export function ConfiguracionPage() {
 
           <div className="flex items-center justify-between rounded-2xl bg-[var(--surface-container-low)] p-4">
             <span className="text-sm font-semibold">Modo de Operación</span>
-            <div className="flex gap-2">
-              {['ADAPTATIVO', 'FIJO'].map((m) => (
+            <div className="flex flex-wrap gap-2">
+              {['ADAPTATIVO', 'FIJO', 'MANUAL'].map((m) => (
                 <Button
                   key={m}
                   size="sm"
@@ -183,6 +184,8 @@ export function ConfiguracionPage() {
           </div>
         </Card>
       </section>
+
+      <TrafficControlPanel mode={mode} onModeChange={setMode} onUpdated={loadData} />
 
       <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card className="p-6 space-y-4">

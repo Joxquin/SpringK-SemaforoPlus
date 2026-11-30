@@ -62,6 +62,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ mode }),
     }),
+  getTrafficConfig: () => request('/traffic/config'),
+  setManualColors: (sem1State, sem2State) =>
+    request('/traffic/manual', {
+      method: 'POST',
+      body: JSON.stringify({ sem1State, sem2State }),
+    }),
+  setTrafficTimings: (mode, sem1Seconds, sem2Seconds) =>
+    request('/traffic/timings', {
+      method: 'POST',
+      body: JSON.stringify({ mode, sem1Seconds, sem2Seconds }),
+    }),
 
   getIntersections: () => request('/intersections'),
   getIncidents: () => request('/incidents'),

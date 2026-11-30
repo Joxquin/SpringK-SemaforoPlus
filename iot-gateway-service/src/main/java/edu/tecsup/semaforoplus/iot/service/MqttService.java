@@ -125,6 +125,7 @@ public class MqttService {
                 int priorityLane = "CAM-02".equals(payload.emergencyCamId()) ? 2 : 1;
                 Map<String, Object> cmd = Map.of(
                         "phase", payload.phase(),
+                        "mode", payload.mode() != null ? payload.mode() : "ADAPTATIVO",
                         "sem1State", payload.sem1State(),
                         "sem2State", payload.sem2State(),
                         "sem1AllocatedSeconds", payload.sem1GreenAllocated(),

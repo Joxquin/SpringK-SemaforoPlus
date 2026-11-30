@@ -2,7 +2,7 @@
    Semáforo+ · ESP32-CAM 01 (Poste Norte · Av. Ejército)
    Proyecto: TECSUP (Arequipa) · ODS 11: Ciudades y Comunidades Sostenibles
    Hardware: Módulo AI-Thinker ESP32-CAM (Sensor OV2640 + 4MB PSRAM)
-   Pantalla: LCD 16x2 CON I2C (SDA -> GPIO 14, SCL -> GPIO 15, Dir 0x27)
+   Pantalla: LCD 16x2 CON I2C (SDA -> GPIO 13, SCL -> GPIO 12, Dir 0x27/0x3F)
    
    Streaming: Protocolo UDP Ultra-Baja Latencia (Calibrado de Fábrica)
    Destino:   34.122.14.13:5005 (VPS Cloud)
@@ -47,9 +47,10 @@ WiFiClient mqttWifiClient;
 PubSubClient mqttClient(mqttWifiClient);
 unsigned long lastMqttReconnectAttempt = 0;
 
-// ---------- CONFIGURACIÓN LCD 16x2 I2C (GPIO 14 y 15) ----------
-#define LCD_I2C_SDA   14
-#define LCD_I2C_SCL   15
+// ---------- CONFIGURACIÓN LCD 16x2 I2C (GPIO 13 y 12) ----------
+// Se usa GPIO 13 (SDA) y GPIO 12 (SCL) para evitar el conflicto del strapping pin GPIO 15
+#define LCD_I2C_SDA   13
+#define LCD_I2C_SCL   12
 #define LCD_I2C_ADDR  0x27
 LiquidCrystal_I2C lcd(LCD_I2C_ADDR, 16, 2);
 bool lcdAvailable = false;
@@ -245,9 +246,8 @@ void setup() {
   setupLedFlash();
 #endif
 
-  // ---------- INICIALIZACIÓN ROBUSTA DE I2C/LCD (SDA=14, SCL=15) ----------
+  // ---------- INICIALIZACIÓN ROBUSTA DE I2C/LCD (SDA=13, SCL=12) ----------
   // Paso 1: Rutina de desbloqueo de bus I2C (I2C Bus Clear)
-  // Durante el arranque, GPIO 15 genera pulsos que pueden dejar colgado al PCF8574
   pinMode(LCD_I2C_SDA, INPUT_PULLUP);
   pinMode(LCD_I2C_SCL, OUTPUT);
   for (int i = 0; i < 16; i++) {
@@ -257,7 +257,7 @@ void setup() {
     delayMicroseconds(10);
   }
 
-  // Paso 2: Iniciar Wire a 50kHz (ultra-tolerante a cables de protoboard)
+  // Paso 2: Iniciar Wire a 50kHz (ultra-tolerante a protoboards)
   Wire.begin(LCD_I2C_SDA, LCD_I2C_SCL, 50000);
   delay(100);
 
@@ -287,7 +287,7 @@ void setup() {
   }
 
   if (!lcdAvailable) {
-    Serial.println("[CAM-01] LCD no detectado tras 6 intentos (modo sin LCD). Verifica conexiones SDA=14, SCL=15.");
+    Serial.println("[CAM-01] LCD no detectado tras 6 intentos (modo sin LCD). Verifica conexiones SDA=13, SCL=12.");
   }
 
   // Conexión WiFi

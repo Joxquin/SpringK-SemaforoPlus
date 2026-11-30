@@ -50,8 +50,8 @@ unsigned long lastMqttReconnectAttempt = 0;
 // ---------- CONFIGURACIÓN LCD 16x2 I2C (GPIO 14 y 15) ----------
 #define LCD_I2C_SDA   14
 #define LCD_I2C_SCL   15
-#define LCD_I2C_ADDR  0x27
-LiquidCrystal_I2C lcd(LCD_I2C_ADDR, 16, 2);
+uint8_t lcdAddress = 0x27;
+LiquidCrystal_I2C lcd(0x27, 16, 2);
 bool lcdAvailable = false;
 
 // Instancia UDP
@@ -245,19 +245,30 @@ void setup() {
   setupLedFlash();
 #endif
 
-  // Inicialización de I2C/LCD después de la cámara para no interferir en el booteo
+  // Inicialización de I2C/LCD con auto-escaneo (0x27 y 0x3F)
   Wire.begin(LCD_I2C_SDA, LCD_I2C_SCL);
-  Wire.beginTransmission(LCD_I2C_ADDR);
-  if (Wire.endTransmission() == 0) {
-    lcdAvailable = true;
+
+  uint8_t possibleAddresses[] = {0x27, 0x3F};
+  for (uint8_t i = 0; i < sizeof(possibleAddresses); i++) {
+    Wire.beginTransmission(possibleAddresses[i]);
+    if (Wire.endTransmission() == 0) {
+      lcdAddress = possibleAddresses[i];
+      lcdAvailable = true;
+      break;
+    }
+  }
+
+  if (lcdAvailable) {
+    lcd = LiquidCrystal_I2C(lcdAddress, 16, 2);
     lcd.init();
     lcd.backlight();
     lcd.setCursor(0, 0);
     lcd.print("Semaforo+ NORTE ");
     lcd.setCursor(0, 1);
     lcd.print("Conectando WiFi ");
+    Serial.printf("[CAM-01] LCD detectado e inicializado en 0x%02X.\n", lcdAddress);
   } else {
-    Serial.println("[CAM-01] LCD no detectado en 0x27 (modo sin LCD).");
+    Serial.println("[CAM-01] LCD no detectado en 0x27 ni 0x3F (modo sin LCD). Verifica conexiones SDA=14, SCL=15.");
   }
 
   // Conexión WiFi

@@ -17,9 +17,11 @@
 #include <HTTPClient.h>
 #include <HTTPUpdate.h>
 #include <PubSubClient.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
 
 // ---------- CONFIGURACIÓN DE RED Y VERSIÓN ----------
-const char* FIRMWARE_VERSION = "2.6.0-MQTT";
+const char* FIRMWARE_VERSION = "2.7.0-LCD-DUAL";
 const char* DEVICE_TYPE      = "ESP32-CENTRAL";
 const char* WIFI_SSID        = "S24";
 const char* WIFI_PASSWORD    = "122344566";
@@ -42,6 +44,19 @@ const char* MQTT_TOPIC_STATUS    = "semaforoplus/node-01/central/status";
 WiFiClient espWifiClient;
 PubSubClient mqttClient(espWifiClient);
 unsigned long lastMqttReconnectAttempt = 0;
+
+// ---------- CONFIGURACIÓN DE PANTALLAS LCD I2C ----------
+// Bus I2C de alta estabilidad en GPIO 16 (SDA) y GPIO 17 (SCL)
+#define I2C_SDA_PIN      16
+#define I2C_SCL_PIN      17
+
+// Objetos para ambos displays
+LiquidCrystal_I2C lcd1(0x27, 16, 2); // SEM-01 (Norte-Sur · Av. Ejército)
+LiquidCrystal_I2C lcd2(0x3F, 16, 2); // SEM-02 (Este-Oeste · Calle Los Arces)
+
+bool lcd1Available = false;
+bool lcd2Available = false;
+bool singleLcdMode = false; // Si solo se conecta 1 pantalla, muestra ambos semáforos en ella
 
 // ---------- PINES DE LOS SEMÁFOROS FÍSICOS ----------
 // Semáforo 01: Av. Ejército (Carril Principal Norte-Sur)
@@ -96,9 +111,49 @@ void setup() {
 
   pinMode(PIN_BATTERY_ADC, INPUT);
 
+  // Inicialización de Pantallas LCD I2C (GPIO 16 SDA, GPIO 17 SCL a 100kHz)
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, 100000);
+  delay(100);
+
+  // Comprobar LCD 1 (0x27)
+  Wire.beginTransmission(0x27);
+  if (Wire.endTransmission() == 0) {
+    lcd1Available = true;
+    lcd1.init();
+    delay(50);
+    lcd1.backlight();
+    lcd1.clear();
+    lcd1.setCursor(0, 0);
+    lcd1.print("SEM 01 AV.EJERC.");
+    lcd1.setCursor(0, 1);
+    lcd1.print("Iniciando...");
+    Serial.println("[LCD] Pantalla 1 detectada en 0x27 (Semáforo 01).");
+  }
+
+  // Comprobar LCD 2 (0x3F)
+  Wire.beginTransmission(0x3F);
+  if (Wire.endTransmission() == 0) {
+    lcd2Available = true;
+    lcd2.init();
+    delay(50);
+    lcd2.backlight();
+    lcd2.clear();
+    lcd2.setCursor(0, 0);
+    lcd2.print("SEM 02 LOS ARCES");
+    lcd2.setCursor(0, 1);
+    lcd2.print("Iniciando...");
+    Serial.println("[LCD] Pantalla 2 detectada en 0x3F (Semáforo 02).");
+  }
+
+  if ((lcd1Available && !lcd2Available) || (!lcd1Available && lcd2Available)) {
+    singleLcdMode = true;
+    Serial.println("[LCD] Solo se detectó 1 pantalla. Activando Modo Split (ambos semáforos en un LCD).");
+  }
+
   // Estado inicial seguro: SEM-01 Verde, SEM-02 Rojo
   setLightState(1, COLOR_GREEN);
   setLightState(2, COLOR_RED);
+  updateDisplays();
 
   // Conexión WiFi no bloqueante
   WiFi.mode(WIFI_STA);
@@ -142,6 +197,7 @@ void loop() {
   if (now - lastCycleTick >= 1000) {
     lastCycleTick = now;
     tickTrafficCycle();
+    updateDisplays();
   }
 
   // Envío de telemetría hacia servidor cada 3 segundos si hay red
@@ -179,7 +235,64 @@ void executeOTAUpdate() {
   }
 }
 
-// Control físico de salidas LED / Relés
+// Funciones auxiliares para visualización en pantallas LCD
+const char* colorToString(LightColor c) {
+  switch (c) {
+    case COLOR_GREEN:  return "VERDE";
+    case COLOR_YELLOW: return "AMBAR";
+    case COLOR_RED:    return "ROJO ";
+    default:           return "DESC ";
+  }
+}
+
+void updateDisplays() {
+  char bufLine0[17];
+  char bufLine1[17];
+
+  // Si ambas pantallas están conectadas
+  if (lcd1Available && lcd2Available) {
+    // LCD 1: Semáforo Norte-Sur (Av. Ejército)
+    if (emergencyActive) {
+      snprintf(bufLine0, sizeof(bufLine0), "N-S: SOS ALERTA ");
+      snprintf(bufLine1, sizeof(bufLine1), "ESTADO: %-5s %2ds", colorToString(sem1Color), currentRemainingSec);
+    } else {
+      snprintf(bufLine0, sizeof(bufLine0), "SEM 01 AV.EJERC.");
+      snprintf(bufLine1, sizeof(bufLine1), "%-5s T:%3ds (%02d)", colorToString(sem1Color), currentRemainingSec, sem1GreenSecAllocated);
+    }
+    lcd1.setCursor(0, 0);
+    lcd1.print(bufLine0);
+    lcd1.setCursor(0, 1);
+    lcd1.print(bufLine1);
+
+    // LCD 2: Semáforo Este-Oeste (Calle Los Arces)
+    if (emergencyActive) {
+      snprintf(bufLine0, sizeof(bufLine0), "E-O: SOS ALERTA ");
+      snprintf(bufLine1, sizeof(bufLine1), "ESTADO: %-5s %2ds", colorToString(sem2Color), currentRemainingSec);
+    } else {
+      snprintf(bufLine0, sizeof(bufLine0), "SEM 02 LOS ARCES");
+      snprintf(bufLine1, sizeof(bufLine1), "%-5s T:%3ds (%02d)", colorToString(sem2Color), currentRemainingSec, sem2GreenSecAllocated);
+    }
+    lcd2.setCursor(0, 0);
+    lcd2.print(bufLine0);
+    lcd2.setCursor(0, 1);
+    lcd2.print(bufLine1);
+  }
+  // Si solo hay una pantalla conectada (Modo Split / Resumen)
+  else if (singleLcdMode) {
+    LiquidCrystal_I2C &targetLcd = lcd1Available ? lcd1 : lcd2;
+    if (emergencyActive) {
+      snprintf(bufLine0, sizeof(bufLine0), "EMERGENCIA: S%d", sem1Color == COLOR_GREEN ? 1 : 2);
+      snprintf(bufLine1, sizeof(bufLine1), "TIEMPO: %3d seg ", currentRemainingSec);
+    } else {
+      snprintf(bufLine0, sizeof(bufLine0), "S1(N):%-5s %3ds", colorToString(sem1Color), currentRemainingSec);
+      snprintf(bufLine1, sizeof(bufLine1), "S2(E):%-5s %3ds", colorToString(sem2Color), currentRemainingSec);
+    }
+    targetLcd.setCursor(0, 0);
+    targetLcd.print(bufLine0);
+    targetLcd.setCursor(0, 1);
+    targetLcd.print(bufLine1);
+  }
+}
 void setLightState(int semNum, LightColor color) {
   if (semNum == 1) {
     digitalWrite(PIN_SEM1_RED,    color == COLOR_RED    ? HIGH : LOW);

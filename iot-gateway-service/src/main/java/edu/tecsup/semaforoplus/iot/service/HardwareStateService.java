@@ -108,21 +108,27 @@ public class HardwareStateService {
         if (payload.powerSource() != null && !payload.powerSource().isBlank()) {
             powerSource = payload.powerSource();
         }
-        if (payload.sem1State() != null && "STANDBY".equals(currentPhase)) {
+        if (payload.sem1State() != null) {
             sem1State = parseLightState(payload.sem1State());
         }
-        if (payload.sem2State() != null && "STANDBY".equals(currentPhase)) {
+        if (payload.sem2State() != null) {
             sem2State = parseLightState(payload.sem2State());
         }
-        if (payload.sem1Remaining() != null && "STANDBY".equals(currentPhase)) {
+        if (payload.sem1Remaining() != null) {
             sem1Remaining = payload.sem1Remaining();
-        } else if (payload.remainingSeconds() != null && "STANDBY".equals(currentPhase)) {
+        } else if (payload.remainingSeconds() != null) {
             sem1Remaining = payload.remainingSeconds();
         }
-        if (payload.sem2Remaining() != null && "STANDBY".equals(currentPhase)) {
+        if (payload.sem2Remaining() != null) {
             sem2Remaining = payload.sem2Remaining();
-        } else if (payload.remainingSeconds() != null && "STANDBY".equals(currentPhase)) {
+        } else if (payload.remainingSeconds() != null) {
             sem2Remaining = payload.remainingSeconds();
+        }
+        if ("STANDBY".equals(currentPhase)) {
+            currentPhase = "HARDWARE_LIVE";
+        }
+        if ("STANDBY".equals(controlMode)) {
+            controlMode = "ADAPTATIVO";
         }
         forwardTelemetryToCore(payload);
     }
@@ -161,11 +167,13 @@ public class HardwareStateService {
     }
 
     public void applyTrafficControl(TrafficControlPayload payload) {
-        currentPhase = payload.phase();
-        sem1State = parseLightState(payload.sem1State());
-        sem2State = parseLightState(payload.sem2State());
-        sem1Remaining = payload.sem1Remaining();
-        sem2Remaining = payload.sem2Remaining();
+        if (!isEsp32Online()) {
+            currentPhase = payload.phase();
+            sem1State = parseLightState(payload.sem1State());
+            sem2State = parseLightState(payload.sem2State());
+            sem1Remaining = payload.sem1Remaining();
+            sem2Remaining = payload.sem2Remaining();
+        }
         sem1GreenAllocated = payload.sem1GreenAllocated();
         sem2GreenAllocated = payload.sem2GreenAllocated();
         controlMode = payload.mode();

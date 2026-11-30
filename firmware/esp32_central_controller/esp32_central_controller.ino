@@ -202,10 +202,14 @@ void loop() {
     lastCycleTick = now;
     tickTrafficCycle();
     updateDisplays();
+    if (mqttClient.connected()) {
+      lastTelemetrySent = now;
+      sendTelemetryToServer();
+    }
   }
 
-  // Envío de telemetría hacia servidor cada 3 segundos si hay red
-  if (now - lastTelemetrySent >= 3000) {
+  // Respaldo HTTP cada 3 segundos si MQTT no está conectado
+  if (!mqttClient.connected() && now - lastTelemetrySent >= 3000) {
     lastTelemetrySent = now;
     sendTelemetryToServer();
   }
@@ -440,11 +444,25 @@ void sendTelemetryToServer() {
   float v = readBatteryVoltage();
   int pct = calculateBatteryPercent(v);
 
+  int sem1Rem = currentRemainingSec;
+  int sem2Rem = currentRemainingSec;
+  if (sem1Color == COLOR_GREEN) {
+    sem2Rem = currentRemainingSec + YELLOW_SEC + ALL_RED_SEC;
+  } else if (sem1Color == COLOR_YELLOW) {
+    sem2Rem = currentRemainingSec + ALL_RED_SEC;
+  } else if (sem2Color == COLOR_GREEN) {
+    sem1Rem = currentRemainingSec + YELLOW_SEC + ALL_RED_SEC;
+  } else if (sem2Color == COLOR_YELLOW) {
+    sem1Rem = currentRemainingSec + ALL_RED_SEC;
+  }
+
   String payload = "{";
   payload += "\"deviceId\":\"ESP32-CENTRAL-01\",";
   payload += "\"nodeCode\":\"NODE-01\",";
   payload += "\"sem1State\":\"" + String(sem1Color == COLOR_GREEN ? "GREEN" : sem1Color == COLOR_YELLOW ? "YELLOW" : "RED") + "\",";
   payload += "\"sem2State\":\"" + String(sem2Color == COLOR_GREEN ? "GREEN" : sem2Color == COLOR_YELLOW ? "YELLOW" : "RED") + "\",";
+  payload += "\"sem1Remaining\":" + String(sem1Rem) + ",";
+  payload += "\"sem2Remaining\":" + String(sem2Rem) + ",";
   payload += "\"remainingSeconds\":" + String(currentRemainingSec) + ",";
   payload += "\"sem1AllocatedSeconds\":" + String(sem1GreenSecAllocated) + ",";
   payload += "\"sem2AllocatedSeconds\":" + String(sem2GreenSecAllocated) + ",";

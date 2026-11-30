@@ -46,9 +46,9 @@ PubSubClient mqttClient(espWifiClient);
 unsigned long lastMqttReconnectAttempt = 0;
 
 // ---------- CONFIGURACIÓN DE PANTALLAS LCD I2C ----------
-// Bus I2C de alta estabilidad en GPIO 16 (SDA) y GPIO 17 (SCL)
-#define I2C_SDA_PIN      16
-#define I2C_SCL_PIN      17
+// Bus I2C de alta estabilidad en GPIO 21 (SDA) y GPIO 22 (SCL) - Bus Oficial ESP32
+#define I2C_SDA_PIN      21
+#define I2C_SCL_PIN      22
 
 // Objetos para ambos displays
 LiquidCrystal_I2C lcd1(0x27, 16, 2); // SEM-01 (Norte-Sur · Av. Ejército)
@@ -58,16 +58,16 @@ bool lcd1Available = false;
 bool lcd2Available = false;
 bool singleLcdMode = false; // Si solo se conecta 1 pantalla, muestra ambos semáforos en ella
 
-// ---------- PINES DE LOS SEMÁFOROS FÍSICOS ----------
+// ---------- PINES DE LOS SEMÁFOROS FÍSICOS (Reordenados para liberar I2C 21 y 22) ----------
 // Semáforo 01: Av. Ejército (Carril Principal Norte-Sur)
 #define PIN_SEM1_RED     23
-#define PIN_SEM1_YELLOW  22
-#define PIN_SEM1_GREEN   21
+#define PIN_SEM1_YELLOW  19
+#define PIN_SEM1_GREEN   18
 
 // Semáforo 02: Calle Los Arces (Carril Secundario Este-Oeste)
-#define PIN_SEM2_RED     19
-#define PIN_SEM2_YELLOW  18
-#define PIN_SEM2_GREEN   5
+#define PIN_SEM2_RED     5
+#define PIN_SEM2_YELLOW  17
+#define PIN_SEM2_GREEN   16
 
 // Sensor ADC de Batería Solar (Divisor de voltaje 1/4)
 #define PIN_BATTERY_ADC  34
@@ -111,11 +111,11 @@ void setup() {
 
   pinMode(PIN_BATTERY_ADC, INPUT);
 
-  // Inicialización de Pantallas LCD I2C (GPIO 16 SDA, GPIO 17 SCL a 100kHz)
+  // Inicialización de Pantallas LCD I2C (GPIO 21 SDA, GPIO 22 SCL a 100kHz)
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, 100000);
-  delay(100);
+  delay(150);
 
-  // Comprobar LCD 1 (0x27)
+  // Escanear y comprobar LCD 1 (0x27)
   Wire.beginTransmission(0x27);
   if (Wire.endTransmission() == 0) {
     lcd1Available = true;
@@ -127,10 +127,10 @@ void setup() {
     lcd1.print("SEM 01 AV.EJERC.");
     lcd1.setCursor(0, 1);
     lcd1.print("Iniciando...");
-    Serial.println("[LCD] Pantalla 1 detectada en 0x27 (Semáforo 01).");
+    Serial.println("[LCD] Pantalla detectada en 0x27 (Semáforo 01).");
   }
 
-  // Comprobar LCD 2 (0x3F)
+  // Escanear y comprobar LCD 2 (0x3F)
   Wire.beginTransmission(0x3F);
   if (Wire.endTransmission() == 0) {
     lcd2Available = true;
@@ -142,12 +142,16 @@ void setup() {
     lcd2.print("SEM 02 LOS ARCES");
     lcd2.setCursor(0, 1);
     lcd2.print("Iniciando...");
-    Serial.println("[LCD] Pantalla 2 detectada en 0x3F (Semáforo 02).");
+    Serial.println("[LCD] Pantalla detectada en 0x3F (Semáforo 02).");
   }
 
-  if ((lcd1Available && !lcd2Available) || (!lcd1Available && lcd2Available)) {
+  if (lcd1Available && lcd2Available) {
+    Serial.println("[LCD] Modo Dual Activo: 2 Pantallas conectadas (0x27 y 0x3F).");
+  } else if (lcd1Available || lcd2Available) {
     singleLcdMode = true;
-    Serial.println("[LCD] Solo se detectó 1 pantalla. Activando Modo Split (ambos semáforos en un LCD).");
+    Serial.printf("[LCD] Solo se detecto 1 pantalla (en 0x%02X). Activando Modo Split (ambos semaforos en un LCD).\n", lcd1Available ? 0x27 : 0x3F);
+  } else {
+    Serial.println("[LCD] ATENCION: Ningun LCD respondio en 0x27 ni 0x3F. Verifica SDA=21, SCL=22.");
   }
 
   // Estado inicial seguro: SEM-01 Verde, SEM-02 Rojo

@@ -73,6 +73,21 @@ public class AdaptiveTrafficEngineService {
 
         if (emerg > 0 && !emergencyActive) {
             triggerEmergency(dto.camId());
+            return;
+        }
+
+        if ("ADAPTATIVO".equals(mode) && !emergencyActive && total > 0) {
+            if ("CAM-02".equals(dto.camId()) && "FASE_1_VERDE".equals(currentPhase) && cam2Load > cam1Load) {
+                currentPhase = "FASE_2_VERDE";
+                phaseRemaining = sem2GreenAllocated;
+                saveCycle();
+                pushControlToGateway(buildControlPayload());
+            } else if ("CAM-01".equals(dto.camId()) && "FASE_2_VERDE".equals(currentPhase) && cam1Load > cam2Load) {
+                currentPhase = "FASE_1_VERDE";
+                phaseRemaining = sem1GreenAllocated;
+                saveCycle();
+                pushControlToGateway(buildControlPayload());
+            }
         }
     }
 

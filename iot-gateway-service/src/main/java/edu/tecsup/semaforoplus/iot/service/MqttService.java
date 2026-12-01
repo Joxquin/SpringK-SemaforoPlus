@@ -100,6 +100,7 @@ public class MqttService {
             if (client != null && client.isConnected()) {
                 client.subscribe(topicPrefix + "/central/telemetry", 0);
                 client.subscribe(topicPrefix + "/central/status", 1);
+                client.subscribe("semaforoplus/+/logs", 0);
             }
         } catch (Exception e) {
             log.warn("Failed to subscribe MQTT topics: {}", e.getMessage());
@@ -108,7 +109,9 @@ public class MqttService {
 
     private void handleIncoming(String topic, String payload) {
         try {
-            if (topic.endsWith("/central/telemetry")) {
+            if (topic.endsWith("/logs")) {
+                log.info("[ESP32-LOG][{}] {}", topic, payload);
+            } else if (topic.endsWith("/central/telemetry")) {
                 Esp32CentralPayload dto = objectMapper.readValue(payload, Esp32CentralPayload.class);
                 hardwareStateService.updateEsp32Telemetry(dto);
             } else if (topic.endsWith("/central/status")) {

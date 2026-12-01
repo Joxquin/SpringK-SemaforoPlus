@@ -38,10 +38,18 @@ static const char* MQTT_USER          = "joxquin";
 static const char* MQTT_PASS          = "Joxquin123";
 static const char* MQTT_CLIENT_ID     = "esp32-cam-este";
 static const char* MQTT_TOPIC_DISPLAY = "semaforoplus/node-01/display/state";
+static const char* MQTT_TOPIC_LOGS    = "semaforoplus/cam-02/logs";
 
 static WiFiClient mqttWifiClient;
 static PubSubClient mqttClient(mqttWifiClient);
 static unsigned long lastMqttReconnectAttempt = 0;
+
+static void logRemote(const String& msg) {
+  Serial.println(msg);
+  if (mqttClient.connected()) {
+    mqttClient.publish(MQTT_TOPIC_LOGS, msg.c_str());
+  }
+}
 
 // ---------- CONFIGURACIÓN LCD 16x2 I2C (GPIO 14 y 15) ----------
 #define LCD_I2C_SDA   14
@@ -674,6 +682,7 @@ void setup() {
       lcd.print("Online: Conectad");
     }
     ensureMqttConnected();
+    logRemote("[CAM-02] Online IP=" + WiFi.localIP().toString() + " RSSI=" + String(WiFi.RSSI()) + "dBm 1FPS OTA=ON");
   } else if (lcdAvailable) {
     lcd.setCursor(0, 1);
     lcd.print("Modo AP: Listo  ");
@@ -741,6 +750,7 @@ void loop() {
       if (now - lastMqttReconnectAttempt >= 5000) {
         lastMqttReconnectAttempt = now;
         ensureMqttConnected();
+    logRemote("[CAM-02] Online IP=" + WiFi.localIP().toString() + " RSSI=" + String(WiFi.RSSI()) + "dBm 1FPS OTA=ON");
       }
     } else {
       mqttClient.loop();

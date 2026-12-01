@@ -27,6 +27,8 @@
 #include <PubSubClient.h>
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
 #include "wifi_config.h"
 static WiFiUDP udp;
 #include "index_html.h"
@@ -604,6 +606,7 @@ static void initLcdI2c() {
 }
 
 void setup() {
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0);
   Serial.begin(115200);
   Serial.println();
   Serial.println("ESP32-CAM GC2145 (RHYX M21-45) web camera");
@@ -622,7 +625,7 @@ void setup() {
 
   initLcdI2c();
 
-  setCpuFrequencyMhz(80);
+  setCpuFrequencyMhz(160);
   startWifi();
   if (WiFi.status() == WL_CONNECTED) {
     WiFi.setTxPower(WIFI_POWER_15dBm);

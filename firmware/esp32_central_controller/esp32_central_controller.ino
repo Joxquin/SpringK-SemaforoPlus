@@ -84,6 +84,11 @@ enum LightColor { COLOR_RED, COLOR_YELLOW, COLOR_GREEN };
 LightColor sem1Color = COLOR_GREEN;
 LightColor sem2Color = COLOR_RED;
 
+// Indica qué carril recibe el siguiente verde durante el "todo rojo".
+// Sin esta bandera el estado (ROJO, ROJO) es ambiguo y el ciclo siempre
+// volvía a dar verde a SEM-02, dejando a SEM-01 en rojo para siempre.
+bool allRedBeforeSem2 = true;
+
 int currentRemainingSec = 35;
 int sem1GreenSecAllocated = 35;
 int sem2GreenSecAllocated = 25;
@@ -334,14 +339,23 @@ void tickTrafficCycle() {
     } else if (sem1Color == COLOR_YELLOW) {
       setLightState(1, COLOR_RED);
       setLightState(2, COLOR_RED);
+      allRedBeforeSem2 = true;   // el próximo verde es SEM-02
       currentRemainingSec = activeAllRedSec;
       Serial.println("[ESP32] Todo Rojo de Seguridad.");
     } else if (sem1Color == COLOR_RED && sem2Color == COLOR_RED) {
-      setLightState(2, COLOR_GREEN);
-      currentRemainingSec = sem2GreenSecAllocated;
-      Serial.print("[ESP32] SEM-02 Verde (");
-      Serial.print(sem2GreenSecAllocated);
-      Serial.println("s)");
+      if (allRedBeforeSem2) {
+        setLightState(2, COLOR_GREEN);
+        currentRemainingSec = sem2GreenSecAllocated;
+        Serial.print("[ESP32] SEM-02 Verde (");
+        Serial.print(sem2GreenSecAllocated);
+        Serial.println("s)");
+      } else {
+        setLightState(1, COLOR_GREEN);
+        currentRemainingSec = sem1GreenSecAllocated;
+        Serial.print("[ESP32] SEM-01 Verde (");
+        Serial.print(sem1GreenSecAllocated);
+        Serial.println("s)");
+      }
     } else if (sem2Color == COLOR_GREEN) {
       setLightState(2, COLOR_YELLOW);
       currentRemainingSec = activeYellowSec;
@@ -349,6 +363,7 @@ void tickTrafficCycle() {
     } else if (sem2Color == COLOR_YELLOW) {
       setLightState(2, COLOR_RED);
       setLightState(1, COLOR_RED);
+      allRedBeforeSem2 = false;  // el próximo verde es SEM-01
       currentRemainingSec = activeAllRedSec;
       Serial.println("[ESP32] Todo Rojo de Seguridad.");
     } else {

@@ -100,6 +100,15 @@ bool emergencyActive = false;
 unsigned long lastCycleTick = 0;
 unsigned long lastTelemetrySent = 0;
 
+// Seguimiento de la fase calculada por el servidor (ADAPTATIVO / FIJO).
+// Si el servidor deja de enviar comandos por más de SERVER_PHASE_TIMEOUT_MS,
+// el ESP32 retoma su ciclo local autónomo para no quedar bloqueado.
+const unsigned long SERVER_PHASE_TIMEOUT_MS = 5000;
+unsigned long lastServerPhaseAt = 0;
+bool serverPhaseActive = false;
+int serverSem1Remaining = -1;
+int serverSem2Remaining = -1;
+
 void setup() {
   Serial.begin(115200);
   delay(1000);
@@ -328,6 +337,11 @@ void tickTrafficCycle() {
   if (controlMode == "MANUAL" && !emergencyActive) {
     return;
   }
+  // Mientras el servidor envíe la fase, él manda la secuencia.
+  if (serverPhaseActive && (millis() - lastServerPhaseAt < SERVER_PHASE_TIMEOUT_MS)) {
+    return;
+  }
+  serverPhaseActive = false;
   currentRemainingSec--;
 
   if (currentRemainingSec <= 0) {
@@ -422,6 +436,42 @@ LightColor parseColor(const String& s, LightColor fallback) {
   return fallback;
 }
 
+// Aplica la fase calculada por el servidor y mantiene coherente el estado local
+// (colores, tiempos y próximo carril) para que el fallback autónomo continúe
+// sin saltos si se pierde la conexión.
+void applyServerPhase(const String& msg) {
+  String s1Str = extractJsonString(msg, "sem1State");
+  String s2Str = extractJsonString(msg, "sem2State");
+  if (s1Str.length() == 0 || s2Str.length() == 0) {
+    return;
+  }
+
+  setLightState(1, parseColor(s1Str, sem1Color));
+  setLightState(2, parseColor(s2Str, sem2Color));
+
+  int r1 = extractJsonInt(msg, "sem1Remaining");
+  int r2 = extractJsonInt(msg, "sem2Remaining");
+  serverSem1Remaining = r1;
+  serverSem2Remaining = r2;
+
+  if (sem1Color == COLOR_GREEN || sem1Color == COLOR_YELLOW) {
+    if (r1 >= 0) currentRemainingSec = r1;
+    allRedBeforeSem2 = true;   // después de SEM-01 viene SEM-02
+  } else if (sem2Color == COLOR_GREEN || sem2Color == COLOR_YELLOW) {
+    if (r2 >= 0) currentRemainingSec = r2;
+    allRedBeforeSem2 = false;  // después de SEM-02 viene SEM-01
+  } else if (r1 >= 0 && r2 >= 0) {
+    // Todo rojo: el menor tiempo restante corresponde al despeje actual.
+    if (r1 <= r2) {
+      currentRemainingSec = r1;
+      allRedBeforeSem2 = false;
+    } else {
+      currentRemainingSec = r2;
+      allRedBeforeSem2 = true;
+    }
+  }
+}
+
 void mqttCallback(char* topic, byte* payload, unsigned int length) {
   String msg;
   msg.reserve(length);
@@ -434,6 +484,10 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     executeOTAUpdate();
     return;
   }
+
+  // Cualquier comando válido mantiene activo el seguimiento del servidor.
+  serverPhaseActive = true;
+  lastServerPhaseAt = millis();
 
   String newMode = extractJsonString(msg, "mode");
   String prevMode = controlMode;
@@ -493,13 +547,17 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
       currentRemainingSec = sem1GreenSecAllocated;
       updateDisplays();
       sendTelemetryToServer();
-    } else if (prevMode == "MANUAL") {
-      // Al salir de modo manual, reiniciar ciclo seguro en SEM-01 Verde / SEM-02 Rojo
-      setLightState(1, COLOR_GREEN);
-      setLightState(2, COLOR_RED);
-      currentRemainingSec = sem1GreenSecAllocated;
+    } else {
+      // ADAPTATIVO / FIJO: el servidor decide la fase y el ESP32 la ejecuta.
+      if (prevMode == "MANUAL") {
+        // Al salir de modo manual, partir de un estado seguro antes de aplicar
+        // la fase que envía el servidor.
+        setLightState(1, COLOR_GREEN);
+        setLightState(2, COLOR_RED);
+        currentRemainingSec = sem1GreenSecAllocated;
+      }
+      applyServerPhase(msg);
       updateDisplays();
-      sendTelemetryToServer();
     }
   }
 }
@@ -526,7 +584,12 @@ void sendTelemetryToServer() {
 
   int sem1Rem = currentRemainingSec;
   int sem2Rem = currentRemainingSec;
-  if (controlMode == "MANUAL" && !emergencyActive) {
+  bool followingServer = serverPhaseActive && (millis() - lastServerPhaseAt < SERVER_PHASE_TIMEOUT_MS);
+  if (followingServer && serverSem1Remaining >= 0 && serverSem2Remaining >= 0) {
+    // El servidor ya calculó los tiempos restantes exactos de cada carril.
+    sem1Rem = serverSem1Remaining;
+    sem2Rem = serverSem2Remaining;
+  } else if (controlMode == "MANUAL" && !emergencyActive) {
     sem1Rem = (sem1Color == COLOR_YELLOW) ? activeYellowSec : (sem1Color == COLOR_RED ? activeAllRedSec : sem1GreenSecAllocated);
     sem2Rem = (sem2Color == COLOR_YELLOW) ? activeYellowSec : (sem2Color == COLOR_RED ? activeAllRedSec : sem2GreenSecAllocated);
   } else if (sem1Color == COLOR_GREEN) {

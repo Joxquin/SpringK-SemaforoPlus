@@ -126,18 +126,19 @@ public class MqttService {
         try {
             if (client != null && client.isConnected()) {
                 int priorityLane = "CAM-02".equals(payload.emergencyCamId()) ? 2 : 1;
-                Map<String, Object> cmd = Map.of(
-                        "phase", payload.phase(),
-                        "mode", payload.mode() != null ? payload.mode() : "ADAPTATIVO",
-                        "sem1State", payload.sem1State(),
-                        "sem2State", payload.sem2State(),
-                        "sem1AllocatedSeconds", payload.sem1GreenAllocated(),
-                        "sem2AllocatedSeconds", payload.sem2GreenAllocated(),
-                        "yellowSeconds", payload.yellowSeconds() != null ? payload.yellowSeconds() : 3,
-                        "allRedSeconds", payload.allRedSeconds() != null ? payload.allRedSeconds() : 2,
-                        "emergencyActive", payload.emergencyActive(),
-                        "priorityLane", priorityLane
-                );
+                Map<String, Object> cmd = new java.util.LinkedHashMap<>();
+                cmd.put("phase", payload.phase());
+                cmd.put("mode", payload.mode() != null ? payload.mode() : "ADAPTATIVO");
+                cmd.put("sem1State", payload.sem1State());
+                cmd.put("sem2State", payload.sem2State());
+                cmd.put("sem1Remaining", payload.sem1Remaining());
+                cmd.put("sem2Remaining", payload.sem2Remaining());
+                cmd.put("sem1AllocatedSeconds", payload.sem1GreenAllocated());
+                cmd.put("sem2AllocatedSeconds", payload.sem2GreenAllocated());
+                cmd.put("yellowSeconds", payload.yellowSeconds() != null ? payload.yellowSeconds() : 3);
+                cmd.put("allRedSeconds", payload.allRedSeconds() != null ? payload.allRedSeconds() : 2);
+                cmd.put("emergencyActive", payload.emergencyActive());
+                cmd.put("priorityLane", priorityLane);
                 String json = objectMapper.writeValueAsString(cmd);
                 MqttMessage msg = new MqttMessage(json.getBytes(StandardCharsets.UTF_8));
                 msg.setQos(1);

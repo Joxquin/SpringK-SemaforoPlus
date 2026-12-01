@@ -167,8 +167,11 @@ public class HardwareStateService {
     }
 
     public void applyTrafficControl(TrafficControlPayload payload) {
+        // La fase siempre la dicta el motor del servidor; los colores y tiempos
+        // se toman del ESP32 cuando está online (telemetría real) y del payload
+        // cuando el hardware está desconectado.
+        currentPhase = payload.phase();
         if (!isEsp32Online()) {
-            currentPhase = payload.phase();
             sem1State = parseLightState(payload.sem1State());
             sem2State = parseLightState(payload.sem2State());
             sem1Remaining = payload.sem1Remaining();

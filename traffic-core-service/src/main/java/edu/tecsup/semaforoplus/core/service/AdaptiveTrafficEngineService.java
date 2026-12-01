@@ -21,6 +21,7 @@ public class AdaptiveTrafficEngineService {
     private static final int YELLOW_SECONDS = 3;
     private static final int ALL_RED_SECONDS = 2;
     private static final int EMERGENCY_GREEN = 45;
+    private static final double PRIORITY_LOAD_MARGIN = 0.5;
 
     private final TrafficCycleRepository cycleRepository;
     private final RestClient restClient;
@@ -56,7 +57,7 @@ public class AdaptiveTrafficEngineService {
         this.restClient = restClient;
     }
 
-    public void onDetection(CamDetectionDto dto) {
+    public synchronized void onDetection(CamDetectionDto dto) {
         int autos = dto.autos() != null ? dto.autos() : 0;
         int combis = dto.combis() != null ? dto.combis() : 0;
         int emerg = dto.unidadesEmergencia() != null ? dto.unidadesEmergencia() : 0;
@@ -77,14 +78,20 @@ public class AdaptiveTrafficEngineService {
         }
 
         if ("ADAPTATIVO".equals(mode) && !emergencyActive && total > 0) {
-            if ("CAM-02".equals(dto.camId()) && "FASE_1_VERDE".equals(currentPhase) && cam2Load > cam1Load) {
-                currentPhase = "FASE_2_VERDE";
-                phaseRemaining = sem2GreenAllocated;
-                saveCycle();
-                pushControlToGateway(buildControlPayload());
-            } else if ("CAM-01".equals(dto.camId()) && "FASE_2_VERDE".equals(currentPhase) && cam1Load > cam2Load) {
-                currentPhase = "FASE_1_VERDE";
-                phaseRemaining = sem1GreenAllocated;
+            // Si el carril que está en rojo tiene más carga que el que está en verde,
+            // se le da prioridad. No se salta directo a verde: se inicia el apagado
+            // seguro (ámbar -> todo rojo -> verde prioritario) para no violar la
+            // secuencia de seguridad del cruce.
+            boolean cam2HasPriority = "CAM-02".equals(dto.camId())
+                    && "FASE_1_VERDE".equals(currentPhase)
+                    && cam2Load > cam1Load + PRIORITY_LOAD_MARGIN;
+            boolean cam1HasPriority = "CAM-01".equals(dto.camId())
+                    && "FASE_2_VERDE".equals(currentPhase)
+                    && cam1Load > cam2Load + PRIORITY_LOAD_MARGIN;
+
+            if (cam2HasPriority || cam1HasPriority) {
+                currentPhase = cam2HasPriority ? "FASE_1_AMBAR" : "FASE_2_AMBAR";
+                phaseRemaining = activeYellowSeconds();
                 saveCycle();
                 pushControlToGateway(buildControlPayload());
             }

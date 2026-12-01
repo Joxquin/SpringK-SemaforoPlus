@@ -109,6 +109,14 @@ bool serverPhaseActive = false;
 int serverSem1Remaining = -1;
 int serverSem2Remaining = -1;
 
+// Protección local de seguridad: nunca apagar un verde directo a rojo.
+// Si el servidor ordena un cambio brusco, el ESP32 intercala ámbar y todo rojo.
+bool safetyTransitionActive = false;
+int safetyTransitionStep = 0;   // 1 = ámbar, 2 = todo rojo
+unsigned long safetyTransitionAt = 0;
+LightColor pendingSem1 = COLOR_RED;
+LightColor pendingSem2 = COLOR_RED;
+
 void setup() {
   Serial.begin(115200);
   delay(1000);
@@ -217,6 +225,7 @@ void loop() {
   // Control local por segundo (100% independiente de internet)
   if (now - lastCycleTick >= 1000) {
     lastCycleTick = now;
+    tickSafetyTransition();
     tickTrafficCycle();
     updateDisplays();
     if (mqttClient.connected()) {
@@ -337,6 +346,10 @@ void tickTrafficCycle() {
   if (controlMode == "MANUAL" && !emergencyActive) {
     return;
   }
+  // La transición local de seguridad tiene prioridad sobre el ciclo.
+  if (safetyTransitionActive) {
+    return;
+  }
   // Mientras el servidor envíe la fase, él manda la secuencia.
   if (serverPhaseActive && (millis() - lastServerPhaseAt < SERVER_PHASE_TIMEOUT_MS)) {
     return;
@@ -436,6 +449,69 @@ LightColor parseColor(const String& s, LightColor fallback) {
   return fallback;
 }
 
+// Detecta si la orden del servidor intenta un cambio inseguro (por ejemplo
+// verde -> rojo directo, o verde mientras el otro carril sigue en verde).
+// Si es así, inicia una transición local: ámbar -> todo rojo -> estado pedido.
+bool startSafetyTransitionIfNeeded(LightColor d1, LightColor d2) {
+  bool sem1Green = (sem1Color == COLOR_GREEN);
+  bool sem2Green = (sem2Color == COLOR_GREEN);
+  bool sem1Yellow = (sem1Color == COLOR_YELLOW);
+  bool sem2Yellow = (sem2Color == COLOR_YELLOW);
+
+  bool green1ToRed = sem1Green && d1 == COLOR_RED;
+  bool green2ToRed = sem2Green && d2 == COLOR_RED;
+
+  bool wantGreen1 = (d1 == COLOR_GREEN);
+  bool wantGreen2 = (d2 == COLOR_GREEN);
+  bool conflict1 = wantGreen1 && (sem2Green || sem2Yellow) && !sem1Green;
+  bool conflict2 = wantGreen2 && (sem1Green || sem1Yellow) && !sem2Green;
+
+  if (!(green1ToRed || green2ToRed || conflict1 || conflict2)) {
+    return false;
+  }
+
+  // Apagar primero con ámbar el/los carril(es) que están en verde.
+  if (sem1Green) setLightState(1, COLOR_YELLOW);
+  if (sem2Green) setLightState(2, COLOR_YELLOW);
+
+  pendingSem1 = d1;
+  pendingSem2 = d2;
+  safetyTransitionStep = 1;
+  safetyTransitionAt = millis();
+  safetyTransitionActive = true;
+  Serial.println("[SEGURIDAD] Cambio inseguro detectado: ambar -> todo rojo.");
+  return true;
+}
+
+void tickSafetyTransition() {
+  if (!safetyTransitionActive) return;
+
+  unsigned long elapsed = millis() - safetyTransitionAt;
+  int elapsedSec = (int)(elapsed / 1000UL);
+
+  if (safetyTransitionStep == 1) {
+    currentRemainingSec = activeYellowSec - elapsedSec;
+    if (currentRemainingSec < 0) currentRemainingSec = 0;
+    if (elapsed >= (unsigned long)activeYellowSec * 1000UL) {
+      setLightState(1, COLOR_RED);
+      setLightState(2, COLOR_RED);
+      safetyTransitionStep = 2;
+      safetyTransitionAt = millis();
+      Serial.println("[SEGURIDAD] Todo rojo.");
+    }
+  } else if (safetyTransitionStep == 2) {
+    currentRemainingSec = activeAllRedSec - elapsedSec;
+    if (currentRemainingSec < 0) currentRemainingSec = 0;
+    if (elapsed >= (unsigned long)activeAllRedSec * 1000UL) {
+      setLightState(1, pendingSem1);
+      setLightState(2, pendingSem2);
+      safetyTransitionActive = false;
+      safetyTransitionStep = 0;
+      Serial.println("[SEGURIDAD] Transicion completada.");
+    }
+  }
+}
+
 // Aplica la fase calculada por el servidor y mantiene coherente el estado local
 // (colores, tiempos y próximo carril) para que el fallback autónomo continúe
 // sin saltos si se pierde la conexión.
@@ -446,13 +522,29 @@ void applyServerPhase(const String& msg) {
     return;
   }
 
-  setLightState(1, parseColor(s1Str, sem1Color));
-  setLightState(2, parseColor(s2Str, sem2Color));
+  LightColor d1 = parseColor(s1Str, sem1Color);
+  LightColor d2 = parseColor(s2Str, sem2Color);
 
   int r1 = extractJsonInt(msg, "sem1Remaining");
   int r2 = extractJsonInt(msg, "sem2Remaining");
   serverSem1Remaining = r1;
   serverSem2Remaining = r2;
+
+  // Si ya hay una transición de seguridad en curso, solo actualizamos el
+  // destino; los colores los maneja tickSafetyTransition().
+  if (safetyTransitionActive) {
+    pendingSem1 = d1;
+    pendingSem2 = d2;
+    return;
+  }
+
+  // Si el servidor pide un cambio inseguro, intercalar ámbar + todo rojo.
+  if (startSafetyTransitionIfNeeded(d1, d2)) {
+    return;
+  }
+
+  setLightState(1, d1);
+  setLightState(2, d2);
 
   if (sem1Color == COLOR_GREEN || sem1Color == COLOR_YELLOW) {
     if (r1 >= 0) currentRemainingSec = r1;
@@ -523,6 +615,8 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
 
   if (msg.indexOf("\"emergencyActive\":true") >= 0) {
     emergencyActive = true;
+    safetyTransitionActive = false;
+    safetyTransitionStep = 0;
     int pLane = extractJsonInt(msg, "priorityLane");
     if (pLane == 2) {
       setLightState(1, COLOR_RED);
@@ -540,6 +634,8 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
     }
 
     if (controlMode == "MANUAL") {
+      safetyTransitionActive = false;
+      safetyTransitionStep = 0;
       String s1Str = extractJsonString(msg, "sem1State");
       String s2Str = extractJsonString(msg, "sem2State");
       setLightState(1, parseColor(s1Str, sem1Color));
@@ -584,7 +680,7 @@ void sendTelemetryToServer() {
 
   int sem1Rem = currentRemainingSec;
   int sem2Rem = currentRemainingSec;
-  bool followingServer = serverPhaseActive && (millis() - lastServerPhaseAt < SERVER_PHASE_TIMEOUT_MS);
+  bool followingServer = serverPhaseActive && (millis() - lastServerPhaseAt < SERVER_PHASE_TIMEOUT_MS) && !safetyTransitionActive;
   if (followingServer && serverSem1Remaining >= 0 && serverSem2Remaining >= 0) {
     // El servidor ya calculó los tiempos restantes exactos de cada carril.
     sem1Rem = serverSem1Remaining;

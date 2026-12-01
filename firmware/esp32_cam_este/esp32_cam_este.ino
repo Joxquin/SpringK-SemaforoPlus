@@ -23,9 +23,31 @@
 #include "esp_timer.h"
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <PubSubClient.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
 #include "wifi_config.h"
 static WiFiUDP udp;
 #include "index_html.h"
+
+// ---------- CONFIGURACIÓN MQTT (DISPLAY / TELEMETRÍA) ----------
+static const char* MQTT_HOST          = "34.122.14.13";
+static const int   MQTT_PORT          = 1883;
+static const char* MQTT_USER          = "joxquin";
+static const char* MQTT_PASS          = "Joxquin123";
+static const char* MQTT_CLIENT_ID     = "esp32-cam-este";
+static const char* MQTT_TOPIC_DISPLAY = "semaforoplus/node-01/display/state";
+
+static WiFiClient mqttWifiClient;
+static PubSubClient mqttClient(mqttWifiClient);
+static unsigned long lastMqttReconnectAttempt = 0;
+
+// ---------- CONFIGURACIÓN LCD 16x2 I2C (GPIO 14 y 15) ----------
+#define LCD_I2C_SDA   14
+#define LCD_I2C_SCL   15
+#define LCD_I2C_ADDR  0x27
+static LiquidCrystal_I2C lcd(LCD_I2C_ADDR, 16, 2);
+static bool lcdAvailable = false;
 
 // AI-Thinker ESP32-CAM
 #define PWDN_GPIO_NUM  32
@@ -447,6 +469,131 @@ static void startWifi() {
   Serial.printf("Camera ready at http://%s/\n", WiFi.softAPIP().toString().c_str());
 }
 
+static String extractJsonString(const String& json, const String& key) {
+  String pattern = "\"" + key + "\":\"";
+  int start = json.indexOf(pattern);
+  if (start < 0) return "";
+  start += pattern.length();
+  int end = json.indexOf("\"", start);
+  if (end < 0) return "";
+  return json.substring(start, end);
+}
+
+static int extractJsonInt(const String& json, const String& key) {
+  String pattern = "\"" + key + "\":";
+  int start = json.indexOf(pattern);
+  if (start < 0) return 0;
+  start += pattern.length();
+  int end = start;
+  while (end < (int)json.length() && (isDigit(json[end]) || json[end] == '-')) {
+    end++;
+  }
+  if (end == start) return 0;
+  return json.substring(start, end).toInt();
+}
+
+static String translateState(const String& st) {
+  if (st == "GREEN")  return "VERDE";
+  if (st == "YELLOW") return "AMBAR";
+  if (st == "RED")    return "ROJO ";
+  return st.length() > 5 ? st.substring(0, 5) : st;
+}
+
+static void updateLcdDisplay(const String& state, int remainingSec, int totalDet, int autos, int combis, int emerg) {
+  if (!lcdAvailable) return;
+  char line0[17];
+  char line1[17];
+  if (emerg > 0) {
+    snprintf(line0, sizeof(line0), "E:SOS!!  T:%3ds ", remainingSec);
+    snprintf(line1, sizeof(line1), "ALERTA AMBULANC.");
+  } else {
+    snprintf(line0, sizeof(line0), "E:%-5s  T:%3ds ", translateState(state).c_str(), remainingSec);
+    snprintf(line1, sizeof(line1), "Det:%2d A:%2d C:%2d", totalDet, autos, combis);
+  }
+  lcd.setCursor(0, 0);
+  lcd.print(line0);
+  lcd.setCursor(0, 1);
+  lcd.print(line1);
+}
+
+static void applyDisplayJson(const String& json) {
+  String laneState = extractJsonString(json, "lane2State");
+  if (laneState.length() == 0) {
+    laneState = extractJsonString(json, "sem2State");
+  }
+  int remaining = (json.indexOf("\"sem2Remaining\"") >= 0)
+                  ? extractJsonInt(json, "sem2Remaining")
+                  : extractJsonInt(json, "remainingSeconds");
+  int camTotal  = extractJsonInt(json, "cam2Total");
+  int camAutos  = extractJsonInt(json, "cam2Autos");
+  int camCombis = extractJsonInt(json, "cam2Combis");
+  int camEmerg  = extractJsonInt(json, "cam2Emergency");
+
+  if (laneState.length() > 0) {
+    updateLcdDisplay(laneState, remaining, camTotal, camAutos, camCombis, camEmerg);
+  }
+}
+
+static void mqttDisplayCallback(char* topic, byte* payload, unsigned int length) {
+  String json;
+  json.reserve(length);
+  for (unsigned int i = 0; i < length; i++) {
+    json += (char)payload[i];
+  }
+  applyDisplayJson(json);
+}
+
+static void ensureMqttConnected() {
+  if (WiFi.status() != WL_CONNECTED || mqttClient.connected()) return;
+  if (mqttClient.connect(MQTT_CLIENT_ID, MQTT_USER, MQTT_PASS)) {
+    mqttClient.subscribe(MQTT_TOPIC_DISPLAY);
+    Serial.println("[CAM-02] MQTT conectado y suscrito a display/state.");
+  }
+}
+
+static void initLcdI2c() {
+  // Desbloqueo de bus I2C (I2C Bus Clear) en GPIO 14 (SDA) y GPIO 15 (SCL)
+  pinMode(LCD_I2C_SDA, INPUT_PULLUP);
+  pinMode(LCD_I2C_SCL, OUTPUT);
+  for (int i = 0; i < 16; i++) {
+    digitalWrite(LCD_I2C_SCL, LOW);
+    delayMicroseconds(10);
+    digitalWrite(LCD_I2C_SCL, HIGH);
+    delayMicroseconds(10);
+  }
+
+  Wire.begin(LCD_I2C_SDA, LCD_I2C_SCL, 50000);
+  delay(100);
+
+  uint8_t addrs[] = {LCD_I2C_ADDR, 0x3F};
+  for (int attempt = 1; attempt <= 6 && !lcdAvailable; attempt++) {
+    for (uint8_t a = 0; a < 2; a++) {
+      Wire.beginTransmission(addrs[a]);
+      if (Wire.endTransmission() == 0) {
+        lcdAvailable = true;
+        lcd = LiquidCrystal_I2C(addrs[a], 16, 2);
+        lcd.init();
+        delay(50);
+        lcd.backlight();
+        lcd.clear();
+        lcd.setCursor(0, 0);
+        lcd.print("Semaforo+ ESTE  ");
+        lcd.setCursor(0, 1);
+        lcd.print("Conectando WiFi ");
+        Serial.printf("[CAM-02] LCD detectado e inicializado en 0x%02X (intento %d).\n", addrs[a], attempt);
+        break;
+      }
+    }
+    if (!lcdAvailable) {
+      delay(50);
+    }
+  }
+
+  if (!lcdAvailable) {
+    Serial.println("[CAM-02] LCD no detectado tras 6 intentos (modo sin LCD). Verifica conexiones SDA=14, SCL=15.");
+  }
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.println();
@@ -464,11 +611,28 @@ void setup() {
   frameLock = xSemaphoreCreateMutex();
   cameraOk = initCamera(currentSize);
 
+  initLcdI2c();
+
   startWifi();
   startServers();
 
   udp.begin(5005);
   Serial.println("[CAM-02] Streaming UDP activo hacia 34.122.14.13:5005");
+
+  mqttClient.setServer(MQTT_HOST, MQTT_PORT);
+  mqttClient.setCallback(mqttDisplayCallback);
+  mqttClient.setBufferSize(512);
+  mqttClient.setSocketTimeout(2);
+  if (WiFi.status() == WL_CONNECTED) {
+    if (lcdAvailable) {
+      lcd.setCursor(0, 1);
+      lcd.print("Online: Conectad");
+    }
+    ensureMqttConnected();
+  } else if (lcdAvailable) {
+    lcd.setCursor(0, 1);
+    lcd.print("Modo AP: Listo  ");
+  }
 
   // Same priority as loop() so they time-slice; below the HTTP server tasks.
   xTaskCreatePinnedToCore(captureTask, "capture", 8192, nullptr, 1, nullptr, 1);
@@ -504,20 +668,32 @@ static void sendBufferUDP(const uint8_t *buf, size_t len) {
 }
 
 void loop() {
-  if (WiFi.status() == WL_CONNECTED && latestJpg != nullptr && latestLen > 0 && latestId != lastUdpSeq) {
-    if (xSemaphoreTake(frameLock, pdMS_TO_TICKS(10)) == pdTRUE) {
-      size_t len = latestLen;
-      uint32_t seq = latestId;
-      uint8_t *copy = (uint8_t *)malloc(len);
-      if (copy) {
-        memcpy(copy, latestJpg, len);
+  if (WiFi.status() == WL_CONNECTED) {
+    if (latestJpg != nullptr && latestLen > 0 && latestId != lastUdpSeq) {
+      if (xSemaphoreTake(frameLock, pdMS_TO_TICKS(10)) == pdTRUE) {
+        size_t len = latestLen;
+        uint32_t seq = latestId;
+        uint8_t *copy = (uint8_t *)malloc(len);
+        if (copy) {
+          memcpy(copy, latestJpg, len);
+        }
+        xSemaphoreGive(frameLock);
+        if (copy) {
+          lastUdpSeq = seq;
+          sendBufferUDP(copy, len);
+          free(copy);
+        }
       }
-      xSemaphoreGive(frameLock);
-      if (copy) {
-        lastUdpSeq = seq;
-        sendBufferUDP(copy, len);
-        free(copy);
+    }
+
+    if (!mqttClient.connected()) {
+      unsigned long now = millis();
+      if (now - lastMqttReconnectAttempt >= 5000) {
+        lastMqttReconnectAttempt = now;
+        ensureMqttConnected();
       }
+    } else {
+      mqttClient.loop();
     }
   }
   delay(5);

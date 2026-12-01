@@ -23,6 +23,7 @@
 #include "esp_timer.h"
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <ArduinoOTA.h>
 #include <PubSubClient.h>
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
@@ -613,7 +614,51 @@ void setup() {
 
   initLcdI2c();
 
+  setCpuFrequencyMhz(80);
   startWifi();
+  if (WiFi.status() == WL_CONNECTED) {
+    WiFi.setTxPower(WIFI_POWER_15dBm);
+    ArduinoOTA.setHostname("esp32-cam-este");
+    ArduinoOTA.onStart([]() {
+      if (lcdAvailable) {
+        lcd.clear();
+        lcd.setCursor(0, 0);
+        lcd.print("OTA Actualizando");
+        lcd.setCursor(0, 1);
+        lcd.print("Progreso: 0%    ");
+      }
+    });
+    ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+      if (lcdAvailable && total > 0) {
+        unsigned int pct = (progress * 100) / total;
+        lcd.setCursor(0, 1);
+        lcd.printf("Progreso: %3u%%  ", pct);
+      }
+    });
+    ArduinoOTA.onEnd([]() {
+      if (lcdAvailable) {
+        lcd.setCursor(0, 1);
+        lcd.print("OTA Completo!   ");
+      }
+    });
+    ArduinoOTA.onError([](ota_error_t error) {
+      if (lcdAvailable) {
+        lcd.setCursor(0, 1);
+        lcd.printf("OTA Error: %u    ", error);
+      }
+    });
+    ArduinoOTA.begin();
+    Serial.println("[CAM-02] OTA habilitado (esp32-cam-este)");
+
+    if (lcdAvailable) {
+      lcd.clear();
+      lcd.setCursor(0, 0);
+      lcd.print(WiFi.localIP().toString());
+      lcd.setCursor(0, 1);
+      lcd.print("1FPS | OTA Listo");
+      delay(1500);
+    }
+  }
   startServers();
 
   udp.begin(5005);
@@ -640,6 +685,8 @@ void setup() {
 
 static uint16_t currentFrameId = 0;
 static uint32_t lastUdpSeq = 0;
+static unsigned long lastUdpFrameTime = 0;
+static const unsigned long UDP_FRAME_INTERVAL_MS = 1000; // 1 FPS para reducir amperaje y evitar sobrecarga
 
 static void sendBufferUDP(const uint8_t *buf, size_t len) {
   if (WiFi.status() != WL_CONNECTED || buf == NULL || len == 0) return;
@@ -669,7 +716,11 @@ static void sendBufferUDP(const uint8_t *buf, size_t len) {
 
 void loop() {
   if (WiFi.status() == WL_CONNECTED) {
-    if (latestJpg != nullptr && latestLen > 0 && latestId != lastUdpSeq) {
+    ArduinoOTA.handle();
+
+    unsigned long now = millis();
+    if (now - lastUdpFrameTime >= UDP_FRAME_INTERVAL_MS && latestJpg != nullptr && latestLen > 0 && latestId != lastUdpSeq) {
+      lastUdpFrameTime = now;
       if (xSemaphoreTake(frameLock, pdMS_TO_TICKS(10)) == pdTRUE) {
         size_t len = latestLen;
         uint32_t seq = latestId;
@@ -687,7 +738,6 @@ void loop() {
     }
 
     if (!mqttClient.connected()) {
-      unsigned long now = millis();
       if (now - lastMqttReconnectAttempt >= 5000) {
         lastMqttReconnectAttempt = now;
         ensureMqttConnected();

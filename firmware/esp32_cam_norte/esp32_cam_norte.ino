@@ -13,6 +13,7 @@
 #include "esp_camera.h"
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <ArduinoOTA.h>
 #include <PubSubClient.h>
 #include <Wire.h>
 #include <LiquidCrystal_I2C.h>
@@ -58,7 +59,7 @@ bool lcdAvailable = false;
 WiFiUDP udp;
 uint16_t currentFrameId = 0;
 unsigned long lastUdpFrameTime = 0;
-const unsigned long UDP_FRAME_INTERVAL_MS = 0; // ~15 FPS estables
+const unsigned long UDP_FRAME_INTERVAL_MS = 1000; // 1 FPS para reducir amperaje y evitar sobrecarga
 
 void startCameraServer();
 void setupLedFlash();
@@ -292,8 +293,10 @@ void setup() {
     Serial.println("[CAM-01] LCD no detectado tras 6 intentos (modo sin LCD). Verifica conexiones SDA=14, SCL=15.");
   }
 
-  // Conexión WiFi
+  // Conexión WiFi (optimizada para menor amperaje)
+  setCpuFrequencyMhz(80);
   WiFi.begin(ssid, password);
+  WiFi.setTxPower(WIFI_POWER_15dBm);
   WiFi.setSleep(false);
 
   Serial.print("WiFi connecting");
@@ -304,11 +307,53 @@ void setup() {
   Serial.println("");
   Serial.println("WiFi connected");
 
+  // Configurar OTA con feedback en LCD
+  ArduinoOTA.setHostname("esp32-cam-norte");
+  ArduinoOTA.onStart([]() {
+    if (lcdAvailable) {
+      lcd.clear();
+      lcd.setCursor(0, 0);
+      lcd.print("OTA Actualizando");
+      lcd.setCursor(0, 1);
+      lcd.print("Progreso: 0%    ");
+    }
+  });
+  ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+    if (lcdAvailable && total > 0) {
+      unsigned int pct = (progress * 100) / total;
+      lcd.setCursor(0, 1);
+      lcd.printf("Progreso: %3u%%  ", pct);
+    }
+  });
+  ArduinoOTA.onEnd([]() {
+    if (lcdAvailable) {
+      lcd.setCursor(0, 1);
+      lcd.print("OTA Completo!   ");
+    }
+  });
+  ArduinoOTA.onError([](ota_error_t error) {
+    if (lcdAvailable) {
+      lcd.setCursor(0, 1);
+      lcd.printf("OTA Error: %u    ", error);
+    }
+  });
+  ArduinoOTA.begin();
+  Serial.println("[CAM-01] OTA habilitado (esp32-cam-norte)");
+
   // Iniciar servidor web oficial local
   startCameraServer();
   Serial.print("Camera Ready! Use 'http://");
   Serial.print(WiFi.localIP());
   Serial.println("' to connect");
+
+  if (lcdAvailable) {
+    lcd.clear();
+    lcd.setCursor(0, 0);
+    lcd.print(WiFi.localIP().toString());
+    lcd.setCursor(0, 1);
+    lcd.print("1FPS | OTA Listo");
+    delay(1500);
+  }
 
   // Iniciar socket UDP
   udp.begin(UDP_PORT);
@@ -329,13 +374,19 @@ void setup() {
 
 void loop() {
   if (WiFi.status() == WL_CONNECTED) {
-    camera_fb_t *fb = esp_camera_fb_get();
-    if (fb) {
-      sendFrameUDP(fb);
-      esp_camera_fb_return(fb);
+    ArduinoOTA.handle();
+
+    unsigned long now = millis();
+    if (now - lastUdpFrameTime >= UDP_FRAME_INTERVAL_MS) {
+      lastUdpFrameTime = now;
+      camera_fb_t *fb = esp_camera_fb_get();
+      if (fb) {
+        sendFrameUDP(fb);
+        esp_camera_fb_return(fb);
+      }
     }
+
     if (!mqttClient.connected()) {
-      unsigned long now = millis();
       if (now - lastMqttReconnectAttempt >= 5000) {
         lastMqttReconnectAttempt = now;
         ensureMqttConnected();

@@ -50,13 +50,19 @@ unsigned long lastMqttReconnectAttempt = 0;
 #define I2C_SDA_PIN      21
 #define I2C_SCL_PIN      22
 
-// Objetos para ambos displays
+// Objetos para ambos displays. La dirección real se detecta al arrancar
+// escaneando el bus I2C (sirve para PCF8574 0x20-0x27 y PCF8574A 0x38-0x3F).
 LiquidCrystal_I2C lcd1(0x27, 16, 2); // SEM-01 (Norte-Sur · Av. Ejército)
 LiquidCrystal_I2C lcd2(0x3F, 16, 2); // SEM-02 (Este-Oeste · Calle Los Arces)
 
 bool lcd1Available = false;
 bool lcd2Available = false;
-bool singleLcdMode = false; // Si solo se conecta 1 pantalla, muestra ambos semáforos en ella
+bool singleLcdMode = false; // Si solo se conecta 1 pantalla
+
+// Si en el central solo está conectado el LCD del Este (el del Norte se queda
+// en su propia ESP32-CAM), esa única pantalla debe mostrar el SEM-02.
+// Ponlo en false si prefieres el modo split (ambos semáforos en una pantalla).
+#define SINGLE_LCD_SHOWS_EAST true
 
 // ---------- PINES DE LOS SEMÁFOROS FÍSICOS (Reordenados para liberar I2C 21 y 22) ----------
 // Semáforo 01: Av. Ejército (Carril Principal Norte-Sur)
@@ -140,43 +146,62 @@ void setup() {
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN, 100000);
   delay(150);
 
-  // Escanear y comprobar LCD 1 (0x27)
-  Wire.beginTransmission(0x27);
-  if (Wire.endTransmission() == 0) {
+  // Escanear el bus I2C en los dos rangos de los backpacks LCD:
+  //   PCF8574  -> 0x20..0x27 (habitual 0x27)
+  //   PCF8574A -> 0x38..0x3F (habitual 0x3F)
+  // Así el central funciona con el LCD del Este sin importar su dirección.
+  uint8_t lcdAddrs[2] = {0, 0};
+  uint8_t lcdCount = 0;
+  for (uint8_t addr = 0x20; addr <= 0x27 && lcdCount < 2; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      lcdAddrs[lcdCount++] = addr;
+    }
+  }
+  for (uint8_t addr = 0x38; addr <= 0x3F && lcdCount < 2; addr++) {
+    Wire.beginTransmission(addr);
+    if (Wire.endTransmission() == 0) {
+      lcdAddrs[lcdCount++] = addr;
+    }
+  }
+
+  if (lcdCount >= 1) {
+    lcd1 = LiquidCrystal_I2C(lcdAddrs[0], 16, 2);
     lcd1Available = true;
     lcd1.init();
     delay(50);
     lcd1.backlight();
     lcd1.clear();
-    lcd1.setCursor(0, 0);
-    lcd1.print("SEM 01 AV.EJERC.");
-    lcd1.setCursor(0, 1);
-    lcd1.print("Iniciando...");
-    Serial.println("[LCD] Pantalla detectada en 0x27 (Semáforo 01).");
+    Serial.printf("[LCD] Pantalla detectada en 0x%02X.\n", lcdAddrs[0]);
   }
-
-  // Escanear y comprobar LCD 2 (0x3F)
-  Wire.beginTransmission(0x3F);
-  if (Wire.endTransmission() == 0) {
+  if (lcdCount >= 2) {
+    lcd2 = LiquidCrystal_I2C(lcdAddrs[1], 16, 2);
     lcd2Available = true;
     lcd2.init();
     delay(50);
     lcd2.backlight();
     lcd2.clear();
-    lcd2.setCursor(0, 0);
-    lcd2.print("SEM 02 LOS ARCES");
-    lcd2.setCursor(0, 1);
-    lcd2.print("Iniciando...");
-    Serial.println("[LCD] Pantalla detectada en 0x3F (Semáforo 02).");
+    Serial.printf("[LCD] Pantalla detectada en 0x%02X.\n", lcdAddrs[1]);
   }
 
   if (lcd1Available && lcd2Available) {
-    Serial.println("[LCD] Modo Dual Activo: 2 Pantallas conectadas (0x27 y 0x3F).");
+    lcd1.setCursor(0, 0); lcd1.print("SEM 01 AV.EJERC.");
+    lcd1.setCursor(0, 1); lcd1.print("Iniciando...");
+    lcd2.setCursor(0, 0); lcd2.print("SEM 02 LOS ARCES");
+    lcd2.setCursor(0, 1); lcd2.print("Iniciando...");
+    Serial.println("[LCD] Modo Dual Activo: 2 pantallas conectadas.");
   } else if (lcd1Available || lcd2Available) {
     singleLcdMode = true;
-    Serial.printf("[LCD] Solo se detecto 1 pantalla (en 0x%02X). Activando Modo Split (ambos semaforos en un LCD).\n", lcd1Available ? 0x27 : 0x3F);
+    LiquidCrystal_I2C &onlyLcd = lcd1Available ? lcd1 : lcd2;
+    onlyLcd.setCursor(0, 0);
+    onlyLcd.print("Semaforo+ CENTRAL");
+    onlyLcd.setCursor(0, 1);
+    onlyLcd.print("Iniciando...");
+    Serial.printf("[LCD] Solo 1 pantalla (0x%02X). Modo %s.\n",
+                  lcd1Available ? lcdAddrs[0] : lcdAddrs[1],
+                  SINGLE_LCD_SHOWS_EAST ? "Este (SEM-02)" : "Split");
   } else {
-    Serial.println("[LCD] ATENCION: Ningun LCD respondio en 0x27 ni 0x3F. Verifica SDA=21, SCL=22.");
+    Serial.println("[LCD] ATENCION: Ningun LCD respondio. Verifica SDA=21, SCL=22.");
   }
 
   // Estado inicial seguro: SEM-01 Verde, SEM-02 Rojo
@@ -311,16 +336,30 @@ void updateDisplays() {
     lcd2.setCursor(0, 1);
     lcd2.print(bufLine1);
   }
-  // Si solo hay una pantalla conectada (Modo Split / Resumen)
+  // Si solo hay una pantalla conectada
   else if (singleLcdMode) {
     LiquidCrystal_I2C &targetLcd = lcd1Available ? lcd1 : lcd2;
     if (emergencyActive) {
       snprintf(bufLine0, sizeof(bufLine0), "EMERGENCIA: S%d", sem1Color == COLOR_GREEN ? 1 : 2);
       snprintf(bufLine1, sizeof(bufLine1), "TIEMPO: %3d seg ", currentRemainingSec);
+#if SINGLE_LCD_SHOWS_EAST
+    } else {
+      // Solo está el LCD del Este en el central: mostrar SEM-02 (Este-Oeste).
+      // Si el servidor está mandando la fase, usar su tiempo real del carril Este.
+      int eastRemaining = currentRemainingSec;
+      if (serverPhaseActive && (millis() - lastServerPhaseAt < SERVER_PHASE_TIMEOUT_MS)
+          && serverSem2Remaining >= 0) {
+        eastRemaining = serverSem2Remaining;
+      }
+      snprintf(bufLine0, sizeof(bufLine0), "SEM 02 LOS ARCES");
+      snprintf(bufLine1, sizeof(bufLine1), "%-5s T:%3ds (%02d)", colorToString(sem2Color), eastRemaining, sem2GreenSecAllocated);
+    }
+#else
     } else {
       snprintf(bufLine0, sizeof(bufLine0), "S1(N):%-5s %3ds", colorToString(sem1Color), currentRemainingSec);
       snprintf(bufLine1, sizeof(bufLine1), "S2(E):%-5s %3ds", colorToString(sem2Color), currentRemainingSec);
     }
+#endif
     targetLcd.setCursor(0, 0);
     targetLcd.print(bufLine0);
     targetLcd.setCursor(0, 1);

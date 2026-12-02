@@ -40,6 +40,8 @@ const char* MQTT_CLIENT_ID       = "esp32-central-01";
 const char* MQTT_TOPIC_TELEMETRY = "semaforoplus/node-01/central/telemetry";
 const char* MQTT_TOPIC_COMMAND   = "semaforoplus/node-01/central/command";
 const char* MQTT_TOPIC_STATUS    = "semaforoplus/node-01/central/status";
+// El gateway publica aquí el estado de los carriles y lo detectado por el ML.
+const char* MQTT_TOPIC_DISPLAY   = "semaforoplus/node-01/display/state";
 
 WiFiClient espWifiClient;
 PubSubClient mqttClient(espWifiClient);
@@ -63,6 +65,15 @@ bool singleLcdMode = false; // Si solo se conecta 1 pantalla
 // en su propia ESP32-CAM), esa única pantalla debe mostrar el SEM-02.
 // Ponlo en false si prefieres el modo split (ambos semáforos en una pantalla).
 #define SINGLE_LCD_SHOWS_EAST true
+
+// Detecciones del machine learning del carril Este (CAM-02), recibidas del
+// gateway por el tópico display/state. Se muestran en el LCD del Este.
+int cam2DetTotal = 0;
+int cam2DetAutos = 0;
+int cam2DetCombis = 0;
+int cam2DetEmerg = 0;
+unsigned long lastCam2DetAt = 0;
+const unsigned long CAM_DET_TIMEOUT_MS = 15000;
 
 // ---------- PINES DE LOS SEMÁFOROS FÍSICOS (Reordenados para liberar I2C 21 y 22) ----------
 // Semáforo 01: Av. Ejército (Carril Principal Norte-Sur)
@@ -344,15 +355,26 @@ void updateDisplays() {
       snprintf(bufLine1, sizeof(bufLine1), "TIEMPO: %3d seg ", currentRemainingSec);
 #if SINGLE_LCD_SHOWS_EAST
     } else {
-      // Solo está el LCD del Este en el central: mostrar SEM-02 (Este-Oeste).
+      // LCD del Este en el central: mostrar lo detectado por el machine
+      // learning de CAM-02, igual que hacía el LCD de la cámara.
       // Si el servidor está mandando la fase, usar su tiempo real del carril Este.
       int eastRemaining = currentRemainingSec;
       if (serverPhaseActive && (millis() - lastServerPhaseAt < SERVER_PHASE_TIMEOUT_MS)
           && serverSem2Remaining >= 0) {
         eastRemaining = serverSem2Remaining;
       }
-      snprintf(bufLine0, sizeof(bufLine0), "SEM 02 LOS ARCES");
-      snprintf(bufLine1, sizeof(bufLine1), "%-5s T:%3ds (%02d)", colorToString(sem2Color), eastRemaining, sem2GreenSecAllocated);
+      bool detFresh = (lastCam2DetAt > 0) && (millis() - lastCam2DetAt < CAM_DET_TIMEOUT_MS);
+      if (detFresh && cam2DetEmerg > 0) {
+        snprintf(bufLine0, sizeof(bufLine0), "E:SOS!!  T:%3ds ", eastRemaining);
+        snprintf(bufLine1, sizeof(bufLine1), "ALERTA AMBULANC.");
+      } else if (detFresh) {
+        snprintf(bufLine0, sizeof(bufLine0), "E:%-5s  T:%3ds ", colorToString(sem2Color), eastRemaining);
+        snprintf(bufLine1, sizeof(bufLine1), "Det:%2d A:%2d C:%2d", cam2DetTotal, cam2DetAutos, cam2DetCombis);
+      } else {
+        // Aún no llegan datos del ML: mostrar el estado del semáforo Este.
+        snprintf(bufLine0, sizeof(bufLine0), "SEM 02 LOS ARCES");
+        snprintf(bufLine1, sizeof(bufLine1), "%-5s T:%3ds (%02d)", colorToString(sem2Color), eastRemaining, sem2GreenSecAllocated);
+      }
     }
 #else
     } else {
@@ -609,6 +631,23 @@ void mqttCallback(char* topic, byte* payload, unsigned int length) {
   for (unsigned int i = 0; i < length; i++) {
     msg += (char)payload[i];
   }
+
+  // El tópico display/state trae lo detectado por el machine learning.
+  // No es un comando de fase: solo actualizamos los datos del LCD del Este.
+  if (String(topic) == MQTT_TOPIC_DISPLAY) {
+    int t = extractJsonInt(msg, "cam2Total");
+    int a = extractJsonInt(msg, "cam2Autos");
+    int c = extractJsonInt(msg, "cam2Combis");
+    int e = extractJsonInt(msg, "cam2Emergency");
+    if (t >= 0) cam2DetTotal = t;
+    if (a >= 0) cam2DetAutos = a;
+    if (c >= 0) cam2DetCombis = c;
+    if (e >= 0) cam2DetEmerg = e;
+    lastCam2DetAt = millis();
+    updateDisplays();
+    return;
+  }
+
   Serial.printf("[MQTT] Comando recibido en %s: %s\n", topic, msg.c_str());
 
   if (msg.indexOf("\"otaUpdate\":true") >= 0) {
@@ -704,6 +743,7 @@ bool ensureMqttConnected() {
     Serial.println(" conectado.");
     mqttClient.publish(MQTT_TOPIC_STATUS, "online", true);
     mqttClient.subscribe(MQTT_TOPIC_COMMAND, 1);
+    mqttClient.subscribe(MQTT_TOPIC_DISPLAY, 0);
     return true;
   }
   Serial.printf(" fallo (rc=%d).\n", mqttClient.state());
